@@ -14,7 +14,7 @@ from .services import CITATION, StudyService, _validated_answer, _short_question
 QA_TOOLS = {'retrieve_classroom', 'web_search', 'filter_evidence'}
 TASK_TOOLS = {'answer_question', 'summarize_notes', 'generate_quiz', 'suggest_followups',
               'transcribe_image', 'get_current_user_profile', 'get_user_preferences',
-              'save_user_preference', 'ingest_material'}
+              'save_user_preference', 'ingest_material', 'generate_study_plan'}
 
 
 class CustomState(AgentState):

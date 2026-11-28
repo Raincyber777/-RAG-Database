@@ -42,6 +42,9 @@ def build_evidence_tools(service, safe):
             service.backend.material(runtime.context)
             get_stream_writer()({'event': 'status', 'data': {'stage': 'retrieving'}})
             chunks = service.backend.retrieve(query, runtime.context, limit=4)
+            # 检索回执带候选相似度：前端思考轨迹直接展示「命中 0.77 / 0.45」这类硬数据（可解释性）
+            get_stream_writer()({'event': 'status', 'data': {'stage': 'retrieved',
+                'query': query[:40], 'scores': [round(float(c.score), 2) for c in chunks]}})
             return collect(runtime, [('classroom', c.model_dump()) for c in chunks if c.score >= .22][:4])
         return safe(action)
 

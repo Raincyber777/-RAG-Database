@@ -110,4 +110,5 @@ def build_tools(service):
     if service.ingestor is not None:
         result.append(ingest_material)
     from .evidence_tools import build_evidence_tools
-    return result + build_evidence_tools(service, _safe)
+    from .planner import build_planner_tools
+    return result + build_evidence_tools(service, _safe) + build_planner_tools(service, _safe)

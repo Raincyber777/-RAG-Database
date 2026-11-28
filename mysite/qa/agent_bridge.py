@@ -103,6 +103,46 @@ class DjangoNoteBackend:
             return {'user_id': str(user.pk), 'tenant_id': context.tenant_id,
                     'name': user.username, 'role': user.role}
 
+    def timetable(self, context):
+        """当前用户的每周课表（学习规划器数据源之一）。"""
+        from study.models import TimetableSlot
+        with self._authorized(context) as (user, _):
+            return [{'weekday': slot.weekday, 'start': slot.start_time.strftime('%H:%M'),
+                     'end': slot.end_time.strftime('%H:%M'), 'course': slot.course,
+                     'location': slot.location}
+                    for slot in TimetableSlot.objects.filter(user=user).order_by('weekday', 'start_time')]
+
+    def wrongbook_stats(self, context):
+        """错题本统计：总数、课程分布、薄弱知识点标签、最近错题。"""
+        from collections import Counter
+        from quiz.models import WrongRecord
+        with self._authorized(context) as (user, _):
+            rows = (WrongRecord.objects.filter(user=user).select_related('quiz')
+                    .order_by('-created_at')[:120])
+            by_course: Counter = Counter()
+            by_knowledge: Counter = Counter()
+            recent = []
+            for record in rows:
+                quiz = record.quiz
+                by_course[quiz.course or '未分类'] += 1
+                if quiz.knowledge:
+                    by_knowledge[quiz.knowledge] += 1
+                if len(recent) < 12:
+                    recent.append({'course': quiz.course, 'type': quiz.type,
+                                   'stem': quiz.stem[:60], 'knowledge': quiz.knowledge})
+            return {'total': len(rows),
+                    'by_course': dict(by_course.most_common(8)),
+                    'weak_points': [{'knowledge': k, 'count': c} for k, c in by_knowledge.most_common(8)],
+                    'recent': recent}
+
+    def note_coverage(self, context):
+        """用户已完成纪要的课程覆盖面（课程、标题、主题）。"""
+        with self._authorized(context) as (user, _):
+            notes = (Note.objects.filter(uploader=user, status=Note.Status.DONE)
+                     .order_by('-created_at')[:40])
+            return [{'course': note.course or '未分类', 'title': note.title,
+                     'theme': (note.theme or '')[:40]} for note in notes]
+
 
 @contextmanager
 def _open(user, note):
