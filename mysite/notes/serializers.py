@@ -49,6 +49,13 @@ class NoteCreateSerializer(serializers.ModelSerializer):
         model = Note
         fields = ['course', 'title', 'duration', 'source', 'source_type']
 
+    def validate_title(self, value):
+        """纪要命名全局唯一：系统中不允许出现名字一模一样的两份纪要。"""
+        name = (value or '').strip()
+        if name and Note.objects.filter(title=name).exists():
+            raise serializers.ValidationError('此纪要命名已存在，请换一个名字')
+        return value
+
     def validate_source(self, file):
         if file is None:
             return file

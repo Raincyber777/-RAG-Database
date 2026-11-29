@@ -143,15 +143,32 @@ class StudyPlanListCreateView(APIView):
                          for plan in plans])
 
     def post(self, request):
+        from datetime import date as _date
+        note_id = request.data.get('note_id')
+        if not note_id:
+            return Response({'detail': '请先选择素材纪要'}, status=400)
         try:
-            days = int(request.data.get('days', 5))
+            note = Note.objects.get(pk=note_id, uploader=request.user, status=Note.Status.DONE)
+        except Note.DoesNotExist:
+            return Response({'detail': '素材纪要不存在或未完成生成'}, status=400)
+        try:
+            start = _date.fromisoformat(str(request.data.get('start_date') or ''))
+            end = _date.fromisoformat(str(request.data.get('end_date') or ''))
+        except ValueError:
+            return Response({'detail': '起止日期格式需为 YYYY-MM-DD'}, status=400)
+        if end < start:
+            return Response({'detail': '结束日期不能早于开始日期'}, status=400)
+        span = (end - start).days + 1
+        if span > 366:
+            return Response({'detail': '计划时间范围最长 366 天'}, status=400)
+        try:
             minutes = int(request.data.get('minutes_per_day', 90))
         except (TypeError, ValueError):
-            return Response({'detail': '天数与每日时长必须是整数'}, status=400)
-        if not 1 <= days <= 14 or not 15 <= minutes <= 480:
-            return Response({'detail': '天数需 1~14，每日时长需 15~480 分钟'}, status=400)
+            return Response({'detail': '每天时长必须是分钟数'}, status=400)
+        if not 15 <= minutes <= 1440:
+            return Response({'detail': '每天时长需为 15~1440 分钟（最多 24 小时）'}, status=400)
         try:
-            plan = generate_plan(request.user, days=days, minutes_per_day=minutes)
+            plan = generate_plan(request.user, note, start, end, minutes)
         except RuntimeError as exc:
             return Response({'detail': str(exc)}, status=503)
         created = StudyPlan.objects.create(user=request.user, summary=plan.get('summary', ''),

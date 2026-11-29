@@ -5,6 +5,7 @@
 """
 import json
 import logging
+from datetime import timedelta
 
 from langchain.tools import ToolRuntime, tool
 from langgraph.config import get_stream_writer
@@ -27,9 +28,14 @@ PLANNER_SYSTEM = '''你是「智学纪要」学习规划师，为学生制定可
 不虚构课程名、知识点；JSON 场景只输出规定 JSON，不输出代码围栏。''' + DATA_RULES
 
 PLAN_SCHEMA = '''只输出 {"summary":"一句话总述","days":[
-{"day":1,"theme":"当日主题","tasks":[{"text":"具体任务","minutes":30,"ref":"任务依据，如：错题知识点「索引」/ 纪要《第5讲 索引与B+树》/ 周三 10:00 数据库系统课"}]}]}。
-day 从 1 连续编号；每天 2~4 个任务，minutes 为 15~120 的整数；ref 简短说明该任务依据的真实数据。
-任务必须与返回的错题知识点、纪要覆盖或课表课程对应，不得出现数据里没有的课程或知识点。''' + DATA_RULES
+{"label":"阶段标签（工具返回的 periods 里的 label，原样使用）","theme":"阶段主题","tasks":[
+{"text":"具体任务","minutes":30,"ref":"任务依据，如：错题知识点「索引」/ 纪要《第5讲 索引与B+树》/ 周三 10:00 数据库系统课"}]}]}。
+days 必须与工具返回的 periods 一一对应（数量、顺序、label 全部一致）。
+学习内容必须在各阶段均匀分布：每个阶段的任务量与其覆盖天数成正比；
+素材内容不足以填满全部阶段时，拉长学习节奏——安排复习巩固、错题重做、阶段自测、
+交叉串联等循环任务填满整个时间范围，绝不前紧后松或后半程空转。
+每阶段 2~5 个任务；minutes 为该阶段内单日建议完成的量。
+任务必须与返回的错题知识点、纪要内容或课表课程对应，不得出现数据里没有的课程或知识点。''' + DATA_RULES
 
 
 def build_planner_tools(service, safe):
@@ -60,20 +66,48 @@ def build_planner_tools(service, safe):
         return safe(lambda: {'coverage': service.backend.note_coverage(runtime.context)})
 
     @tool
-    def generate_study_plan(days: int, minutes_per_day: int, runtime: ToolRuntime[UserContext]) -> dict:
-        """综合课表、错题统计与纪要覆盖，生成 days 天、每天约 minutes_per_day 分钟的学习计划。"""
+    def generate_study_plan(start_date: str, end_date: str, minutes_per_day: int,
+                            runtime: ToolRuntime[UserContext]) -> dict:
+        """综合课表、错题统计与纪要覆盖，生成 start_date 至 end_date（YYYY-MM-DD）、
+        每天约 minutes_per_day 分钟的学习计划；日期必须使用我消息里给出的起止日期。"""
         def action():
-            if not 1 <= days <= 14:
-                raise ValueError('计划天数需为 1~14')
-            if not 15 <= minutes_per_day <= 480:
-                raise ValueError('每日时长需为 15~480 分钟')
-            get_stream_writer()({'event': 'status', 'data': {'stage': 'planning', 'days': days}})
+            from datetime import date as _date
+            try:
+                d0 = _date.fromisoformat(start_date.strip())
+                d1 = _date.fromisoformat(end_date.strip())
+            except ValueError:
+                raise ValueError('起止日期格式需为 YYYY-MM-DD')
+            if d1 < d0:
+                raise ValueError('结束日期不能早于开始日期')
+            span = (d1 - d0).days + 1
+            if span > 366:
+                raise ValueError('计划时间范围最长 366 天')
+            if not 15 <= minutes_per_day <= 1440:
+                raise ValueError('每日时长需为 15~1440 分钟')
+            # 阶段划分：≤14 天逐日；更长按周聚合成阶段（最多 12 段），每段带日期区间
+            if span <= 14:
+                periods = [{'label': f'第{i + 1}天（{(d0 + timedelta(days=i)).strftime("%m.%d")}）',
+                            'from': (d0 + timedelta(days=i)).strftime('%m.%d'),
+                            'to': (d0 + timedelta(days=i)).strftime('%m.%d'), 'days': 1}
+                           for i in range(span)]
+            else:
+                n = min((span + 6) // 7, 12)
+                per = span / n
+                periods = []
+                for i in range(n):
+                    s = d0 + timedelta(days=round(i * per))
+                    e = min(d0 + timedelta(days=round((i + 1) * per)) - timedelta(days=1), d1)
+                    periods.append({'label': f'第{i + 1}阶段（{s.strftime("%m.%d")}~{e.strftime("%m.%d")}）',
+                                    'from': s.strftime('%m.%d'), 'to': e.strftime('%m.%d'),
+                                    'days': (e - s).days + 1})
+            get_stream_writer()({'event': 'status', 'data': {'stage': 'planning', 'days': span}})
             snapshot = _snapshot(runtime)
             empty = not (snapshot['timetable'] or snapshot['wrongbook'].get('total') or snapshot['coverage'])
             data = service.gateway.chat_json(
                 '你是「智学纪要」学习规划师，依据学生真实数据制定可执行计划。' + PLAN_SCHEMA,
-                json.dumps({'days': days, 'minutes_per_day': minutes_per_day,
-                            'data_empty': empty, **snapshot}, ensure_ascii=False),
+                json.dumps({'start': d0.strftime('%Y.%m.%d'), 'end': d1.strftime('%Y.%m.%d'),
+                            'span_days': span, 'minutes_per_day': minutes_per_day,
+                            'periods': periods, 'data_empty': empty, **snapshot}, ensure_ascii=False),
                 temperature=.4)
             plan_days = data.get('days') or []
             if not plan_days:
