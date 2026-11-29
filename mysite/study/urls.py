@@ -9,4 +9,5 @@ urlpatterns = [
     path('study/profile/', views.StudyProfileView.as_view()),
     path('study/plan/', views.StudyPlanListCreateView.as_view()),
     path('study/plan/<int:pk>/', views.StudyPlanDetailView.as_view()),
+    path('study/export/', views.StudyExportView.as_view()),
 ]
