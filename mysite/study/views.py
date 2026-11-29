@@ -17,7 +17,7 @@ from qa.models import QaRecord
 
 from .agent_planner import generate_plan
 from .exporters import render_docx, render_pptx, render_xlsx
-from .models import StudyPlan, TimetableSlot
+from .models import StudyPlan, TimetableGrid, TimetableSlot
 
 
 class TimetableSlotSerializer(serializers.ModelSerializer):
@@ -47,6 +47,54 @@ class TimetableSlotView(APIView):
         slot = get_object_or_404(TimetableSlot, pk=pk, user=request.user)
         slot.delete()
         return Response(status=204)
+
+
+class TimetableView(APIView):
+    """自由表格课表：GET 取网格，PUT 整表保存（headers + rows 全量提交）。"""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        grid_obj = getattr(request.user, 'timetable_grid', None)
+        grid = grid_obj.grid if grid_obj else {'headers': ['时间', '周一', '周二', '周三', '周四', '周五'],
+                                               'rows': [['第1节', '', '', '', '', '']]}
+        return Response({'grid': grid, 'updated_at': grid_obj.updated_at if grid_obj else None})
+
+    def put(self, request):
+        grid = request.data.get('grid')
+        if not isinstance(grid, dict) or not isinstance(grid.get('headers'), list) or not isinstance(grid.get('rows'), list):
+            return Response({'detail': 'grid 需包含 headers 与 rows 两个数组'}, status=400)
+        headers = [str(h)[:30] for h in grid['headers']][:12]
+        rows = [[str(cell)[:60] for cell in row[:len(headers)]] for row in grid['rows'][:60]]
+        if len(rows) > 60 or not headers:
+            return Response({'detail': '表格规模超限（≤60 行 × 12 列）'}, status=400)
+        obj, _ = TimetableGrid.objects.update_or_create(user=request.user, defaults={'grid': {'headers': headers, 'rows': rows}})
+        return Response({'grid': obj.grid, 'updated_at': obj.updated_at})
+
+
+class TimetableImportView(APIView):
+    """Excel 导入课表：上传 .xlsx，首个工作表解析为网格（首行为表头）。"""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        file = request.FILES.get('file')
+        if file is None or not file.name.lower().endswith(('.xlsx', '.xlsm')):
+            return Response({'detail': '请上传 .xlsx 文件'}, status=400)
+        from openpyxl import load_workbook
+        try:
+            wb = load_workbook(file, read_only=True, data_only=True)
+        except Exception:
+            return Response({'detail': 'Excel 文件解析失败'}, status=400)
+        ws = wb.worksheets[0]
+        rows = []
+        for row in ws.iter_rows(max_row=60, max_col=12, values_only=True):
+            rows.append(['' if v is None else str(v)[:60] for v in row])
+        wb.close()
+        rows = [row for row in rows if any(cell for cell in row)]
+        if not rows:
+            return Response({'detail': '表格内容为空'}, status=400)
+        grid = {'headers': rows[0], 'rows': rows[1:]}
+        obj, _ = TimetableGrid.objects.update_or_create(user=request.user, defaults={'grid': grid})
+        return Response({'grid': obj.grid, 'updated_at': obj.updated_at})
 
 
 def _wrong_stats(user):
@@ -125,15 +173,17 @@ class StudyPlanDetailView(APIView):
 
 # ---------- AI 导出（Word 复习提纲 / PPT 汇报 / Excel 数据表） ----------
 
-OUTLINE_PROMPT = '''你是学习资料编辑。依据给定课堂纪要材料，产出一份结构化复习提纲 Word 文档内容。
+OUTLINE_PROMPT = '''你是学习资料编辑。依据给定的课堂纪要材料或需求描述，产出一份结构化复习提纲 Word 文档内容。
 只输出 JSON：{"title":"文档标题","subtitle":"一句话副标题","sections":[{"heading":"章节标题",
 "paragraphs":["段落"],"bullets":["要点"]}]}；3~6 个 sections；每段 1~3 条段落或 3~8 条要点；
-内容必须来自材料，不得编造；文本中不要出现 Markdown 符号。'''
+内容忠于给定来源：材料存在时必须来自材料；仅有需求描述时围绕需求合理展开，不虚构具体数据；
+文本中不要出现 Markdown 符号。'''
 
-PPTX_PROMPT = '''你是课堂汇报设计师。依据给定课堂纪要材料，设计一份学生课堂汇报 PPT。
+PPTX_PROMPT = '''你是课堂汇报设计师。依据给定的课堂纪要材料或需求描述，设计一份学生课堂汇报 PPT。
 只输出 JSON：{"title":"PPT标题","subtitle":"一句话副标题","slides":[{"title":"页标题",
 "bullets":["要点"],"note":"本页备注"}]}；8~10 页（系统自动生成封面，不要把封面算进去）；
-每页 3~6 条要点，每条不超过 40 字；内容忠于材料，不得编造。'''
+每页 3~6 条要点，每条不超过 40 字；内容忠于给定来源：材料存在时必须来自材料；
+仅有需求描述时围绕需求合理展开，不虚构具体数据。'''
 
 REPORT_PROMPT = '''你是学习分析师。依据给定学生的学习数据，产出一份学习分析报告 Word 文档内容。
 只输出 JSON：{"title":"学习分析报告","subtitle":"一句话概要","sections":[{"heading":"章节标题",
@@ -163,27 +213,44 @@ def _llm_json(prompt: str):
 
 class StudyExportView(APIView):
     """AI 导出：kind=docx-outline|pptx-report|docx-report|xlsx-wrongbook。
-    前三种调用模型产出结构化 JSON 后渲染；xlsx 直接聚合真实数据渲染。"""
+    前三种调用模型产出结构化 JSON 后渲染；xlsx 直接聚合真实数据渲染。
+    来源二选一或组合：note_id（课堂纪要材料）/ topic（需求描述文本）。"""
     permission_classes = [IsAuthenticated]
+
+    def _source_text(self, request, note_id, topic):
+        """纪要材料与需求描述拼装成生成源；两者都没有时返回 None。"""
+        parts = []
+        if note_id:
+            note = get_object_or_404(Note, pk=note_id, uploader=request.user, status=Note.Status.DONE)
+            parts.append('【课堂纪要材料】\n' + _note_material(note))
+            note_title = note.title
+        else:
+            note_title = ''
+        if topic:
+            parts.append('【需求描述】\n' + str(topic)[:3000])
+        return ('\n\n'.join(parts) or None), note_title
 
     def post(self, request):
         kind = request.data.get('kind', '')
-        note_id = request.data.get('note_id')
+        note_id = request.data.get('note_id') or None
+        topic = str(request.data.get('topic') or '').strip()
 
         if kind in ('docx-outline', 'pptx-report'):
-            note = get_object_or_404(Note, pk=note_id, uploader=request.user, status=Note.Status.DONE)
-            material = _note_material(note)
-            prompt = (OUTLINE_PROMPT if kind == 'docx-outline' else PPTX_PROMPT) + material
+            source, note_title = self._source_text(request, note_id, topic)
+            if not source:
+                return Response({'detail': '请选择纪要或填写需求描述'}, status=400)
+            base = OUTLINE_PROMPT if kind == 'docx-outline' else PPTX_PROMPT
+            prompt = base + source
             spec = _llm_json(prompt)
             if spec is None:
                 return Response({'detail': '模型服务暂不可用或生成超时，请稍后再试'}, status=503)
             if kind == 'docx-outline':
-                spec.setdefault('title', f'{note.title} · 复习提纲')
-                payload, filename = render_docx(spec), f'智学纪要-复习提纲-{note.title[:30]}.docx'
+                spec.setdefault('title', f'{note_title or topic[:16]} · 复习提纲')
+                payload, filename = render_docx(spec), f'智学纪要-复习提纲-{(note_title or topic[:12])[:30]}.docx'
             else:
                 if not spec.get('slides'):
                     return Response({'detail': '生成内容为空，请重试'}, status=502)
-                payload, filename = render_pptx(spec), f'智学纪要-汇报PPT-{note.title[:30]}.pptx'
+                payload, filename = render_pptx(spec), f'智学纪要-汇报PPT-{(note_title or topic[:12])[:30]}.pptx'
             return FileResponse(io.BytesIO(payload), as_attachment=True, filename=filename)
 
         if kind == 'docx-report':

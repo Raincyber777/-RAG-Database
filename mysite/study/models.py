@@ -35,6 +35,27 @@ class TimetableSlot(models.Model):
         return f'{self.user_id} 周{self.weekday} {self.start_time:%H:%M} {self.course}'
 
 
+class TimetableGrid(models.Model):
+    """自由表格课表：每用户一份大表格（表头 + 行列可增删），Excel 导入后整表存储。
+
+    grid = {'headers': ['时间', '周一', ...], 'rows': [['第1节 08:00', '高数', ...], ...]}
+    规划器读取时把网格整表交给 AI 自行理解，不再依赖固定列语义。
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, verbose_name='用户',
+        on_delete=models.CASCADE, related_name='timetable_grid')
+    grid = models.JSONField('表格数据', default=dict)
+    updated_at = models.DateTimeField('更新时间', auto_now=True)
+
+    class Meta:
+        verbose_name = '课表网格'
+        verbose_name_plural = verbose_name
+
+    def __str__(self):
+        return f'{self.user_id} 课表网格 {self.updated_at:%m-%d %H:%M}'
+
+
 class StudyPlan(models.Model):
     """AI 生成学习计划：days 结构由规划器工具产出，basis 留存生成时数据快照供前端展示依据。"""
 

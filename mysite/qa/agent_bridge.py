@@ -104,13 +104,17 @@ class DjangoNoteBackend:
                     'name': user.username, 'role': user.role}
 
     def timetable(self, context):
-        """当前用户的每周课表（学习规划器数据源之一）。"""
-        from study.models import TimetableSlot
+        """当前用户的课表：优先自由网格（表头+行列），无网格时回退结构化时段。"""
+        from study.models import TimetableGrid, TimetableSlot
         with self._authorized(context) as (user, _):
-            return [{'weekday': slot.weekday, 'start': slot.start_time.strftime('%H:%M'),
-                     'end': slot.end_time.strftime('%H:%M'), 'course': slot.course,
-                     'location': slot.location}
-                    for slot in TimetableSlot.objects.filter(user=user).order_by('weekday', 'start_time')]
+            grid_obj = getattr(user, 'timetable_grid', None)
+            if grid_obj and grid_obj.grid.get('rows'):
+                return {'format': 'grid', **grid_obj.grid}
+            return {'format': 'slots',
+                    'slots': [{'weekday': slot.weekday, 'start': slot.start_time.strftime('%H:%M'),
+                               'end': slot.end_time.strftime('%H:%M'), 'course': slot.course,
+                               'location': slot.location}
+                              for slot in TimetableSlot.objects.filter(user=user).order_by('weekday', 'start_time')]}
 
     def wrongbook_stats(self, context):
         """错题本统计：总数、课程分布、薄弱知识点标签、最近错题。"""

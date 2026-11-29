@@ -6,6 +6,8 @@ from . import views
 urlpatterns = [
     path('study/timetable/', views.TimetableListCreateView.as_view()),
     path('study/timetable/<int:pk>/', views.TimetableSlotView.as_view()),
+    path('study/timetable/grid/', views.TimetableView.as_view()),
+    path('study/timetable/import/', views.TimetableImportView.as_view()),
     path('study/profile/', views.StudyProfileView.as_view()),
     path('study/plan/', views.StudyPlanListCreateView.as_view()),
     path('study/plan/<int:pk>/', views.StudyPlanDetailView.as_view()),
