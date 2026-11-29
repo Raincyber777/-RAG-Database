@@ -126,17 +126,17 @@ class StudyPlanDetailView(APIView):
 # ---------- AI 导出（Word 复习提纲 / PPT 汇报 / Excel 数据表） ----------
 
 OUTLINE_PROMPT = '''你是学习资料编辑。依据给定课堂纪要材料，产出一份结构化复习提纲 Word 文档内容。
-只输出 {"title":"文档标题","subtitle":"一句话副标题","sections":[{"heading":"章节标题",
+只输出 JSON：{"title":"文档标题","subtitle":"一句话副标题","sections":[{"heading":"章节标题",
 "paragraphs":["段落"],"bullets":["要点"]}]}；3~6 个 sections；每段 1~3 条段落或 3~8 条要点；
 内容必须来自材料，不得编造；文本中不要出现 Markdown 符号。'''
 
 PPTX_PROMPT = '''你是课堂汇报设计师。依据给定课堂纪要材料，设计一份学生课堂汇报 PPT。
-只输出 {"title":"PPT标题","subtitle":"一句话副标题","slides":[{"title":"页标题",
+只输出 JSON：{"title":"PPT标题","subtitle":"一句话副标题","slides":[{"title":"页标题",
 "bullets":["要点"],"note":"本页备注"}]}；8~10 页（系统自动生成封面，不要把封面算进去）；
 每页 3~6 条要点，每条不超过 40 字；内容忠于材料，不得编造。'''
 
 REPORT_PROMPT = '''你是学习分析师。依据给定学生的学习数据，产出一份学习分析报告 Word 文档内容。
-只输出 {"title":"学习分析报告","subtitle":"一句话概要","sections":[{"heading":"章节标题",
+只输出 JSON：{"title":"学习分析报告","subtitle":"一句话概要","sections":[{"heading":"章节标题",
 "paragraphs":["段落"],"bullets":["要点"]}]}；必须包含「整体状况」「薄弱环节」「已覆盖内容」「改进建议」
 四个部分；引用数据时使用给定真实数字；改进建议具体可执行。'''
 
@@ -145,6 +145,20 @@ def _note_material(note: Note) -> str:
     """纪要正文（主题 + 分块带出处），与问答桥接的取材口径一致；超长截断。"""
     text = '\n'.join([note.theme or '', *[f"[{c['ref']}] {c['text']}" for c in rag.chunk_note(note)]])
     return text[:12000]
+
+
+def _llm_json(prompt: str):
+    """json_mode 生成 + 一次重试：qwen-plus 长 JSON 实测 45~90s（60s 超时必炸），180s 起步。"""
+    for _ in range(2):
+        raw = llm.chat([{'role': 'user', 'content': prompt}], json_mode=True, timeout=180)
+        if raw:
+            try:
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    return data
+            except ValueError:
+                continue
+    return None
 
 
 class StudyExportView(APIView):
@@ -159,14 +173,10 @@ class StudyExportView(APIView):
         if kind in ('docx-outline', 'pptx-report'):
             note = get_object_or_404(Note, pk=note_id, uploader=request.user, status=Note.Status.DONE)
             material = _note_material(note)
-            prompt = OUTLINE_PROMPT if kind == 'docx-outline' else PPTX_PROMPT
-            raw = llm.chat([{'role': 'user', 'content': prompt + material}], json_mode=True, timeout=60)
-            if not raw:
-                return Response({'detail': '模型服务暂不可用，请稍后再试'}, status=503)
-            try:
-                spec = json.loads(raw)
-            except ValueError:
-                return Response({'detail': '生成内容格式异常，请重试'}, status=502)
+            prompt = (OUTLINE_PROMPT if kind == 'docx-outline' else PPTX_PROMPT) + material
+            spec = _llm_json(prompt)
+            if spec is None:
+                return Response({'detail': '模型服务暂不可用或生成超时，请稍后再试'}, status=503)
             if kind == 'docx-outline':
                 spec.setdefault('title', f'{note.title} · 复习提纲')
                 payload, filename = render_docx(spec), f'智学纪要-复习提纲-{note.title[:30]}.docx'
@@ -183,14 +193,9 @@ class StudyExportView(APIView):
             data = {'wrongbook': stats,
                     'coverage': [{'course': n.course or '未分类', 'title': n.title} for n in notes],
                     'qa_total': QaRecord.objects.filter(user=request.user).count()}
-            raw = llm.chat([{'role': 'user', 'content': REPORT_PROMPT + json.dumps(data, ensure_ascii=False)}],
-                           json_mode=True, timeout=60)
-            if not raw:
-                return Response({'detail': '模型服务暂不可用，请稍后再试'}, status=503)
-            try:
-                spec = json.loads(raw)
-            except ValueError:
-                return Response({'detail': '生成内容格式异常，请重试'}, status=502)
+            spec = _llm_json(REPORT_PROMPT + json.dumps(data, ensure_ascii=False))
+            if spec is None:
+                return Response({'detail': '模型服务暂不可用或生成超时，请稍后再试'}, status=503)
             payload = render_docx(spec)
             return FileResponse(io.BytesIO(payload), as_attachment=True, filename='智学纪要-学习分析报告.docx')
 
