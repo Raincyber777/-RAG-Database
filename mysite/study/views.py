@@ -1,4 +1,4 @@
-"""学习中心接口：课表 CRUD、学习画像聚合、AI 学习计划生成与查看、AI 导出（Word/PPT/Excel）。"""
+"""学习中心接口：课表（含备份）、学习画像、AI 学习计划、AI 导出与问答文件下载。"""
 import io
 import json
 from collections import Counter
@@ -10,14 +10,12 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from mysite import llm, rag
 from notes.models import Note
-from quiz.models import WrongRecord
 from qa.models import QaRecord
 
 from .agent_planner import generate_plan
-from .exporters import render_docx, render_pptx, render_xlsx
-from .models import StudyPlan, TimetableGrid, TimetableSlot
+from .generator import generate_export_file
+from .models import GeneratedFile, GridBackup, StudyPlan, TimetableGrid, TimetableSlot
 
 
 class TimetableSlotSerializer(serializers.ModelSerializer):
@@ -213,75 +211,96 @@ def _llm_json(prompt: str):
 
 class StudyExportView(APIView):
     """AI 导出：kind=docx-outline|pptx-report|docx-report|xlsx-wrongbook。
-    前三种调用模型产出结构化 JSON 后渲染；xlsx 直接聚合真实数据渲染。
-    来源二选一或组合：note_id（课堂纪要材料）/ topic（需求描述文本）。"""
+    生成核心在 study.generator.generate_export_file（问答内文件生成共用）。"""
     permission_classes = [IsAuthenticated]
-
-    def _source_text(self, request, note_id, topic):
-        """纪要材料与需求描述拼装成生成源；两者都没有时返回 None。"""
-        parts = []
-        if note_id:
-            note = get_object_or_404(Note, pk=note_id, uploader=request.user, status=Note.Status.DONE)
-            parts.append('【课堂纪要材料】\n' + _note_material(note))
-            note_title = note.title
-        else:
-            note_title = ''
-        if topic:
-            parts.append('【需求描述】\n' + str(topic)[:3000])
-        return ('\n\n'.join(parts) or None), note_title
 
     def post(self, request):
         kind = request.data.get('kind', '')
         note_id = request.data.get('note_id') or None
         topic = str(request.data.get('topic') or '').strip()
+        try:
+            payload, filename, _summary = generate_export_file(
+                request.user, kind, note_id=note_id, topic=topic)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=400)
+        return FileResponse(io.BytesIO(payload), as_attachment=True, filename=filename)
 
-        if kind in ('docx-outline', 'pptx-report'):
-            source, note_title = self._source_text(request, note_id, topic)
-            if not source:
-                return Response({'detail': '请选择纪要或填写需求描述'}, status=400)
-            base = OUTLINE_PROMPT if kind == 'docx-outline' else PPTX_PROMPT
-            prompt = base + source
-            spec = _llm_json(prompt)
-            if spec is None:
-                return Response({'detail': '模型服务暂不可用或生成超时，请稍后再试'}, status=503)
-            if kind == 'docx-outline':
-                spec.setdefault('title', f'{note_title or topic[:16]} · 复习提纲')
-                payload, filename = render_docx(spec), f'智学纪要-复习提纲-{(note_title or topic[:12])[:30]}.docx'
-            else:
-                if not spec.get('slides'):
-                    return Response({'detail': '生成内容为空，请重试'}, status=502)
-                payload, filename = render_pptx(spec), f'智学纪要-汇报PPT-{(note_title or topic[:12])[:30]}.pptx'
-            return FileResponse(io.BytesIO(payload), as_attachment=True, filename=filename)
 
-        if kind == 'docx-report':
-            stats = _wrong_stats(request.user)
-            notes = (Note.objects.filter(uploader=request.user, status=Note.Status.DONE)
-                     .order_by('-created_at')[:40])
-            data = {'wrongbook': stats,
-                    'coverage': [{'course': n.course or '未分类', 'title': n.title} for n in notes],
-                    'qa_total': QaRecord.objects.filter(user=request.user).count()}
-            spec = _llm_json(REPORT_PROMPT + json.dumps(data, ensure_ascii=False))
-            if spec is None:
-                return Response({'detail': '模型服务暂不可用或生成超时，请稍后再试'}, status=503)
-            payload = render_docx(spec)
-            return FileResponse(io.BytesIO(payload), as_attachment=True, filename='智学纪要-学习分析报告.docx')
+class GeneratedFileDownloadView(APIView):
+    """问答内 AI 生成文件的下载（鉴权 + 仅本人文件）。"""
+    permission_classes = [IsAuthenticated]
 
-        if kind == 'xlsx-wrongbook':
-            rows = (WrongRecord.objects.filter(user=request.user).select_related('quiz')
-                    .order_by('-created_at')[:300])
-            detail = [[r.quiz.course or '未分类', r.quiz.get_type_display(), r.quiz.stem[:80],
-                       r.quiz.knowledge, r.created_at.strftime('%m-%d %H:%M')] for r in rows]
-            stats = _wrong_stats(request.user)
-            weak = [[w['knowledge'], w['count']] for w in stats['weak_points']]
-            timetable = [[dict(TimetableSlot.Weekday.choices)[s.weekday], s.start_time.strftime('%H:%M'),
-                          s.end_time.strftime('%H:%M'), s.course, s.location]
-                         for s in TimetableSlot.objects.filter(user=request.user)]
-            spec = {'title': '错题与学习数据统计', 'sheets': [
-                {'name': '错题明细', 'headers': ['课程', '题型', '题干', '知识点', '收录时间'], 'rows': detail},
-                {'name': '薄弱知识点', 'headers': ['知识点', '错题次数'], 'rows': weak},
-                {'name': '每周课表', 'headers': ['星期', '开始', '结束', '课程', '地点'], 'rows': timetable},
-            ]}
-            payload = render_xlsx(spec)
-            return FileResponse(io.BytesIO(payload), as_attachment=True, filename='智学纪要-错题学习统计.xlsx')
+    def get(self, request, pk):
+        gf = get_object_or_404(GeneratedFile, pk=pk, user=request.user)
+        return FileResponse(io.BytesIO(bytes(gf.content)), as_attachment=True, filename=gf.filename)
 
-        return Response({'detail': '不支持的导出类型'}, status=400)
+
+def _grid_hash(grid: dict) -> str:
+    import hashlib
+    return hashlib.sha256(json.dumps(grid, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+
+
+class GridBackupListCreateView(APIView):
+    """课表备份：GET 列表；POST 备份当前课表（需命名；同内容重复备份返回 409 引导）。"""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        backups = GridBackup.objects.filter(user=request.user).order_by('-created_at')[:30]
+        return Response([{'id': b.id, 'name': b.name,
+                          'headers': b.grid.get('headers', []),
+                          'row_count': len(b.grid.get('rows', [])),
+                          'created_at': b.created_at} for b in backups])
+
+    def post(self, request):
+        name = str(request.data.get('name') or '').strip()[:60]
+        if not name:
+            return Response({'detail': '请给备份起个名字'}, status=400)
+        overwrite_id = request.data.get('overwrite_id')
+        grid_obj = getattr(request.user, 'timetable_grid', None)
+        grid = grid_obj.grid if grid_obj else {'headers': [], 'rows': []}
+        digest = _grid_hash(grid)
+        same_content = GridBackup.objects.filter(user=request.user, content_hash=digest)
+        if not overwrite_id:
+            if same_content.filter(name=name).exists():
+                return Response({'code': 'duplicate', 'detail': '该表格已经备份过了，无需重复备份'}, status=409)
+            other = same_content.order_by('-created_at').first()
+            if other:
+                return Response({'code': 'rename_confirm', 'existing_id': other.pk,
+                                 'existing_name': other.name,
+                                 'detail': f'该表格此前已备份过（名为「{other.name}」）'}, status=409)
+        if overwrite_id:
+            target = get_object_or_404(GridBackup, pk=overwrite_id, user=request.user)
+            target.name, target.grid, target.content_hash = name, grid, digest
+            target.save()
+            return Response({'id': target.id, 'name': target.name, 'overwritten': True})
+        backup = GridBackup.objects.create(user=request.user, name=name, grid=grid, content_hash=digest)
+        return Response({'id': backup.id, 'name': backup.name, 'created_at': backup.created_at}, status=201)
+
+
+class GridBackupDetailView(APIView):
+    """备份重命名 / 删除。"""
+    permission_classes = [IsAuthenticated]
+
+    def put(self, request, pk):
+        backup = get_object_or_404(GridBackup, pk=pk, user=request.user)
+        name = str(request.data.get('name') or '').strip()[:60]
+        if not name:
+            return Response({'detail': '名称不能为空'}, status=400)
+        backup.name = name
+        backup.save()
+        return Response({'id': backup.id, 'name': backup.name})
+
+    def delete(self, request, pk):
+        backup = get_object_or_404(GridBackup, pk=pk, user=request.user)
+        backup.delete()
+        return Response(status=204)
+
+
+class GridBackupUseView(APIView):
+    """使用备份：覆盖当前课表网格。"""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        backup = get_object_or_404(GridBackup, pk=pk, user=request.user)
+        obj, _ = TimetableGrid.objects.update_or_create(user=request.user, defaults={'grid': backup.grid})
+        return Response({'grid': obj.grid, 'updated_at': obj.updated_at})

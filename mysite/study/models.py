@@ -56,6 +56,46 @@ class TimetableGrid(models.Model):
         return f'{self.user_id} 课表网格 {self.updated_at:%m-%d %H:%M}'
 
 
+class GridBackup(models.Model):
+    """课表网格备份：命名存档，可随时使用（覆盖当前课表）/重命名/删除。"""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name='用户',
+        on_delete=models.CASCADE, related_name='grid_backups')
+    name = models.CharField('备份名称', max_length=60)
+    grid = models.JSONField('表格数据', default=dict)
+    content_hash = models.CharField('内容指纹', max_length=64, db_index=True)
+    created_at = models.DateTimeField('备份时间', auto_now_add=True)
+
+    class Meta:
+        verbose_name = '课表备份'
+        verbose_name_plural = verbose_name
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.user_id} {self.name}'
+
+
+class GeneratedFile(models.Model):
+    """问答内 AI 生成的文件：回答气泡带下载卡片，文件本体存库（小体量文本文件）。"""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name='用户',
+        on_delete=models.CASCADE, related_name='generated_files')
+    filename = models.CharField('文件名', max_length=200)
+    kind = models.CharField('类型', max_length=20)
+    content = models.BinaryField('文件内容')
+    created_at = models.DateTimeField('生成时间', auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'AI 生成文件'
+        verbose_name_plural = verbose_name
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.user_id} {self.filename}'
+
+
 class StudyPlan(models.Model):
     """AI 生成学习计划：days 结构由规划器工具产出，basis 留存生成时数据快照供前端展示依据。"""
 

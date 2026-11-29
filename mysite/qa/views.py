@@ -129,6 +129,26 @@ META_INTRO = (
 UPLOAD_QA_RE = re.compile(r'我(?:上传|传了|导入了|上传过)|我的(?:纪要|笔记|文件|材料|音频|视频|课件)')
 
 
+_FILEGEN_PATTERNS = [
+    ('pptx-report', re.compile(r'ppt|幻灯|幻灯片|演示文稿|汇报片|slides', re.I)),
+    ('xlsx-wrongbook', re.compile(r'错题统计|错题.{0,4}(excel|表格)|错题导出', re.I)),
+    ('docx-report', re.compile(r'学习报告|学习分析报告|分析报告')),
+    ('docx-outline', re.compile(r'(复习)?提纲|复习资料|复习文档|知识点(汇总|清单)')),
+]
+_FILEGEN_VERB = re.compile(r'生成|制作|做一|帮我做|帮我写|帮我出|写一|输出|导出|给我做|来一份|整理成|转成|变成')
+
+
+def _filegen_kind(question: str):
+    """识别「生成文件」意图：动词 + 文件类型词共现才接管；普通提问（如「PPT 第3页讲了什么」）不拦。"""
+    q = question.strip()
+    if len(q) > 100:
+        return None
+    for kind, pattern in _FILEGEN_PATTERNS:
+        if pattern.search(q) and _FILEGEN_VERB.search(q):
+            return kind
+    return None
+
+
 def is_upload_question(question: str) -> bool:
     """「我上传了…」类问题的路由级判定：命中即强制 legacy（用真实纪要记录作答）。"""
     return bool(UPLOAD_QA_RE.search((question or '').strip()))
@@ -631,6 +651,7 @@ class AskStreamView(APIView):
         general = (not explicit_note or is_chitchat(question_text)
                    or is_meta_question(question_text) or is_upload_question(question_text))
         code_request = not images and not docs and rag.is_code_generation_request(question_text)
+        filegen_request = not images and not docs and _filegen_kind(question_text) is not None
         use_agent = not images and not docs and not general and not code_request and agent_bridge.enabled()
 
         def sse():
@@ -642,6 +663,7 @@ class AskStreamView(APIView):
             moderation_flag = ''
             prep: dict = {}
             code_task = False
+            filegen_kind = None
             try:
                 prep = _prepare_ask(user, data)
                 if 'reject' in prep:
@@ -652,6 +674,7 @@ class AskStreamView(APIView):
                 general = note is None or bool(prep.get('chitchat')) or is_upload_question(question)
                 code_task = not images and not docs and rag.is_code_generation_request(question)
                 code_request = code_task
+                filegen_kind = None if images or docs else _filegen_kind(question)
                 use_agent = (not images and not docs and explicit_note and not general and not code_task
                              and agent_bridge.enabled())
                 buf, refs = '', []
@@ -682,6 +705,27 @@ class AskStreamView(APIView):
                         for event, payload in events:
                             yield _sse(event, payload)
                     return
+                elif filegen_kind:
+                    # 文件生成意图（千问/豆包式）：问题里带「生成/做一份 … PPT/文档/提纲」等
+                    # → 综合绑定纪要（若有）+ 需求描述产出文件，回答气泡附下载卡片（done.file）
+                    yield _sse('status', {'stage': 'generating'})
+                    try:
+                        from study.generator import generate_export_file
+                        payload, filename, summary = generate_export_file(
+                            user, filegen_kind,
+                            note_id=(note.pk if note else None) or data.get('note_id') or None,
+                            topic=question, question=question)
+                    except ValueError as exc:
+                        buf = str(exc)
+                        yield _sse('replace', {'text': ''})
+                        yield _sse('delta', {'text': buf})
+                    else:
+                        from study.models import GeneratedFile
+                        gf = GeneratedFile.objects.create(
+                            user=user, filename=filename, kind=filegen_kind, content=payload)
+                        buf = summary
+                        yield _sse('delta', {'text': buf})
+                        extra['file'] = {'id': gf.pk, 'name': filename, 'kind': filegen_kind}
                 elif code_task:
                     history = _session_history(user, data.get('session_ref', ''))
                     for event in rag.answer_code_stream(question, history):
@@ -776,6 +820,8 @@ class AskStreamView(APIView):
 
                 if moderation_flag or code_task:
                     followups = []
+                elif extra.get('file'):
+                    followups = []
                 elif extra.get('mode') == 'no_basis':
                     followups = _refusal_followups(note)
                 else:
@@ -791,7 +837,10 @@ class AskStreamView(APIView):
                 )
                 if extra.get('mode') == 'no_basis':
                     _upsert_gap(record)
-                yield _sse('done', QaRecordSerializer(record).data)
+                done_payload = QaRecordSerializer(record).data
+                if extra.get('file'):
+                    done_payload['file'] = extra['file']
+                yield _sse('done', done_payload)
             except GeneratorExit:
                 # 客户端中途断开（停止生成 / 刷新 / 关闭页面）：以已生成内容收尾入库，
                 # 回到会话或刷新后仍能看到这部分回答，而不是整条丢失
