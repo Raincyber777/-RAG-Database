@@ -123,6 +123,59 @@ META_INTRO = (
     '把课堂材料上传到「课堂纪要」后体验最完整，有什么想问的尽管来～'
 )
 
+# ---------- 系统使用手册：使用类问题（怎么导出/在哪备份/支持什么格式）以本手册为据作答 ----------
+USAGE_MANUAL = (
+    '【智学纪要 使用手册（供回答系统使用类问题）】\n'
+    '1. 课堂纪要（工作台）：上传五类材料——音频（mp3/wav/m4a 等）、视频（mp4 等，抽取音轨转写）、'
+    '图片（板书/PPT 拍照，视觉识别）、PPT（pdf/pptx）、文档（pdf/docx/txt/md/xlsx/csv/zip）；'
+    '支持批量上传与 zip 压缩包；单视频建议 ≤20 分钟（过长先抽音轨）。上传后 Agent 流水线自动：'
+    '抽取 → 关键帧 → 图片理解 → 语音转写 → 融合生成结构化纪要（主题/知识点/术语/重点，带录音时间戳）。\n'
+    '2. 智能问答：左侧会话列表可新增/置顶/重命名/删除对话；课内提问绑定纪要（回答带 [编号] 引用，'
+    '点开可看片段与录音时间点）；不绑纪要为自由对话（跨纪要感知+联网补充，外部结论注明来源）；'
+    '支持图片/文档附件提问、语音输入、消息引用、回滚（rewind）、点赞/点踩/复制反馈、重新生成；'
+    '回答里可直接让 AI 生成文件（如「帮我生成一份 XX 的汇报 PPT」），气泡内出现下载卡片。\n'
+    '3. 悬浮球快问：任意页面右下角悬浮球，与智能问答 100% 同步（同一份会话与消息）；'
+    '球体可拖拽，贴近屏幕边缘自动收纳（露出 3/4），点击露出的部分展开。\n'
+    '4. 自创题练习：选课程/题型/数量出题（单选/多选/不定项/判断/填空/简答），每题带出处；'
+    '答错自动进错题本，可重练与移出。\n'
+    '5. 学习中心：课程表支持自由表格编辑、Excel 导入（导入即覆盖，可先备份）、命名备份与恢复；'
+    '「生成计划」选一份纪要做素材 + 起止日期 + 每天时长（≤24 小时），AI 按时间范围均匀分布学习内容，'
+    '长跨度自动按周分阶段；生成可中断，刷新页面不打断后台生成；已生成计划在「学习计划」中查看、打卡、删除。\n'
+    '6. AI 导出：学习中心「AI 生成」或问答对话中可生成文件——汇报 PPT、复习提纲 Word、学习分析报告、'
+    '错题统计 Excel，生成后自动下载。\n'
+    '7. 数据看板：问答趋势、课程分布（可搜索/翻页）、热门知识点、实时动态。\n'
+    '8. 已知限制：老版 .ppt/.doc/.xls 不支持（请另存为新格式）；音视频直接上传到「智能问答」不支持'
+    '（请先到「课堂纪要」转写）；删除类操作有二次确认；反馈可带截图。'
+)
+
+USAGE_QA_RE = re.compile(
+    r'(怎么|如何|在哪|能不能|可以|支持|会不会|能不|要怎么|怎样)(?:[^？?]{0,24})?'
+    r'(上传|导入|导出|下载|备份|恢复|删除|重命名|生成|创建|使用|操作|找|打开|切换|取消|中断|保存|编辑)'
+)
+
+def _is_usage_question(question: str) -> bool:
+    """使用类问题：问系统功能怎么用/在哪/能不能（区别于课程知识问题）。"""
+    text = (question or '').strip()
+    if not text or len(text) > 60:
+        return False
+    hits = sum(1 for kw in ('悬浮球', '学习中心', '课程表', '错题本', '学习计划', '备份', '导入', '导出',
+                            '生成 PPT', '生成PPT', '汇报', '提纲', '纪要怎么', '怎么上传', '怎么用')
+               if kw in text)
+    verbs = bool(USAGE_QA_RE.search(text))
+    return hits >= 1 and verbs
+
+
+def _answer_usage_question(user, question: str) -> str | None:
+    """以使用手册为据回答使用类问题；模型不可用时回退 None（调用方降级到固定介绍）。"""
+    if not llm.available():
+        return None
+    return llm.chat([
+        {'role': 'system', 'content':
+            '你是「智学纪要」的产品使用助手。只依据给定使用手册回答系统功能与操作问题，'
+            '用中文分点简洁作答；手册未覆盖的功能如实说明暂不支持，不编造。'},
+        {'role': 'user', 'content': USAGE_MANUAL + '\n\n【用户问题】' + question},
+    ], json_mode=False, temperature=0.4, timeout=60)
+
 
 # 「我上传的东西」类问题（我上传了…/我的纪要…）：系统里查得到真实记录，
 # 不能落进通用联网问答让模型凭空答「无法查看」。命中即用纪要数据作答。
@@ -649,7 +702,8 @@ class AskStreamView(APIView):
         explicit_note = data.get('note_id') is not None or bool(session.note_id)
         # 流前响应头用预判：元问题/「我上传了…」也要算进 legacy，避免头标 agent 实跑 legacy
         general = (not explicit_note or is_chitchat(question_text)
-                   or is_meta_question(question_text) or is_upload_question(question_text))
+                   or is_meta_question(question_text) or is_upload_question(question_text)
+                   or _is_usage_question(question_text))
         code_request = not images and not docs and rag.is_code_generation_request(question_text)
         filegen_request = not images and not docs and _filegen_kind(question_text) is not None
         use_agent = not images and not docs and not general and not code_request and agent_bridge.enabled()
@@ -756,9 +810,11 @@ class AskStreamView(APIView):
                         buf += tail
                         yield _sse('delta', {'text': tail})
                 else:
-                    if general and is_meta_question(question):
-                        # 元问题（问助手自身/产品功能）：固定介绍文案，即时返回不走外检
-                        buf = META_INTRO
+                    if general and (is_meta_question(question) or _is_usage_question(question)):
+                        # 元问题 / 系统使用类问题：以产品使用手册为据作答（比固定介绍更具体），
+                        # 模型不可用时降级到固定介绍文案
+                        grounded = _answer_usage_question(user, question)
+                        buf = grounded or META_INTRO
                         yield _sse('delta', {'text': buf})
                     else:
                         user_hit = False
