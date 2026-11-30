@@ -154,15 +154,16 @@ USAGE_QA_RE = re.compile(
 )
 
 def _is_usage_question(question: str) -> bool:
-    """使用类问题：问系统功能怎么用/在哪/能不能（区别于课程知识问题）。"""
+    """使用类问题：问系统功能怎么用/在哪/能不能（区别于课程知识问题）。
+    特性名词命中 + 疑问词（怎么/如何/在哪…）即可，不苛求动作动词（「怎么用」没有动作词）。"""
     text = (question or '').strip()
     if not text or len(text) > 60:
         return False
-    hits = sum(1 for kw in ('悬浮球', '学习中心', '课程表', '错题本', '学习计划', '备份', '导入', '导出',
-                            '生成 PPT', '生成PPT', '汇报', '提纲', '纪要怎么', '怎么上传', '怎么用')
-               if kw in text)
-    verbs = bool(USAGE_QA_RE.search(text))
-    return hits >= 1 and verbs
+    nouns = ('悬浮球', '学习中心', '课程表', '错题本', '学习计划', '备份', '导入', '导出',
+             '生成 PPT', '生成PPT', '汇报 PPT', '提纲', '纪要怎么', '怎么上传', '怎么用', '错题统计')
+    interrog = ('怎么', '如何', '在哪', '能不能', '可以', '支持', '会不会', '咋')
+    hits = sum(1 for kw in nouns if kw in text)
+    return hits >= 1 and any(w in text for w in interrog)
 
 
 def _answer_usage_question(user, question: str) -> str | None:
