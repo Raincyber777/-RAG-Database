@@ -37,7 +37,7 @@ SECRET_KEY = os.environ.get(
 # 服务器部署通过环境变量 DJANGO_DEBUG=False 关闭（见 /etc/rag-backend.env）
 DEBUG = os.environ.get('DJANGO_DEBUG', 'True') == 'True'
 
-ALLOWED_HOSTS = ['localhost', '127.0.0.1', '.ngrok-free.app', '.ngrok-free.dev']
+ALLOWED_HOSTS = ['localhost', '127.0.0.1', '.ngrok-free.app', '.ngrok-free.dev', 'xn--48sr1x1rtf3j.com', '39.96.61.195']
 # 服务器部署：RAG_ALLOWED_HOSTS 追加公网地址（逗号分隔），如 39.96.61.195
 ALLOWED_HOSTS += [h.strip() for h in os.environ.get('RAG_ALLOWED_HOSTS', '').split(',') if h.strip()]
 
