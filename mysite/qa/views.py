@@ -573,7 +573,8 @@ class AskView(APIView):
                          and not prep.get('chitchat') and not is_upload_question(question)
                          and (data.get('note_id') is not None or session.note_id))
             if use_agent:
-                result = agent_bridge.answer(request.user, note, question)
+                result = agent_bridge.answer(request.user, note, question,
+                                             history=_session_history(request.user, data.get('session_ref', '')))
                 answer, refs, followups = result['answer'], result['references'], result['followups']
                 tail = moderation.MEDICAL_DISCLAIMER
                 if moderation.health_advice_hit(question) and '不构成医疗建议' not in answer:
@@ -794,7 +795,8 @@ class AskStreamView(APIView):
                             yield _sse('delta', {'text': buf})
                             break
                 elif use_agent:
-                    with closing(agent_bridge.stream(user, note, question)) as events:
+                    with closing(agent_bridge.stream(user, note, question,
+                                                     history=_session_history(user, data.get('session_ref', '')))) as events:
                         for event in events:
                             if event['event'] == 'delta':
                                 buf += event['data'].get('text', '')
