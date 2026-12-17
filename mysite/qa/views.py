@@ -778,15 +778,16 @@ class AskStreamView(APIView):
                         from study.models import GeneratedFile
                         gf = GeneratedFile.objects.create(
                             user=user, filename=filename, kind=filegen_kind, content=payload)
-                        buf = summary
+                        buf = moderation.mask_stream_delta(summary)
                         yield _sse('delta', {'text': buf})
                         extra['file'] = {'id': gf.pk, 'name': filename, 'kind': filegen_kind}
                 elif code_task:
                     history = _session_history(user, data.get('session_ref', ''))
                     for event in rag.answer_code_stream(question, history):
                         if event['type'] == 'delta':
-                            buf += event['text']
-                            yield _sse('delta', {'text': event['text']})
+                            text = moderation.mask_stream_delta(event['text'])
+                            buf += text
+                            yield _sse('delta', {'text': text})
                         elif event['type'] == 'error':
                             buf = rag.CODE_GENERATION_UNAVAILABLE
                             yield _sse('replace', {'text': ''})
@@ -827,8 +828,9 @@ class AskStreamView(APIView):
                                 try:
                                     for ev in hit_gen:
                                         if ev['type'] == 'delta':
-                                            buf += ev['text']
-                                            yield _sse('delta', {'text': ev['text']})
+                                            text = moderation.mask_stream_delta(ev['text'])
+                                            buf += text
+                                            yield _sse('delta', {'text': text})
                                         elif ev['type'] == 'end':
                                             refs = ev.get('refs') or []
                                             extra = {k: ev[k] for k in ('retrieval', 'used_external', 'mode') if k in ev}
@@ -853,8 +855,9 @@ class AskStreamView(APIView):
                                         gen = rag.answer_stream(note, rag_question)
                                     for ev in gen:
                                         if ev['type'] == 'delta':
-                                            buf += ev['text']
-                                            yield _sse('delta', {'text': ev['text']})
+                                            text = moderation.mask_stream_delta(ev['text'])
+                                            buf += text
+                                            yield _sse('delta', {'text': text})
                                         elif ev['type'] == 'end':
                                             refs = ev.get('refs') or []
                                             extra = {k: ev[k] for k in ('retrieval', 'used_external', 'mode') if k in ev}

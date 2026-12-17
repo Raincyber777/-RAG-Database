@@ -14,7 +14,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import close_old_connections, connections
 
-from mysite import rag
+from mysite import moderation, rag
 from notes.models import Note
 
 logger = logging.getLogger(__name__)
@@ -163,7 +163,9 @@ def _open(user, note):
 
 def record_data(output):
     """Convert trusted Agent sources to the existing QaRecord/frontend schema."""
-    answer = output.get('answer') or output.get('error') or UNAVAILABLE
+    # 最终全文先过隐私遮蔽（纯正则）：replace/done 帧先于落库到达前端；
+    # 违规词整答裁决与跨帧兜底由 save_answer 的 sanitize_answer 统一负责
+    answer = moderation.mask_stream_delta(output.get('answer') or output.get('error') or UNAVAILABLE)
     refs = []
     for source in output.get('sources') or []:
         external = source.get('kind') == 'external'
@@ -175,7 +177,8 @@ def record_data(output):
         if external:
             ref['url'] = source.get('url', '')
         refs.append(ref)
-    return {'answer': answer, 'references': refs, 'followups': output.get('followups') or []}
+    followups = [moderation.mask_stream_delta(str(x)) for x in output.get('followups') or []]
+    return {'answer': answer, 'references': refs, 'followups': followups}
 
 
 def answer(user, note, question):
@@ -207,6 +210,11 @@ def stream(user, note, question):
                     if event['event'] == 'delta' and revising:
                         continue
                     if event['event'] in ('status', 'delta'):
+                        # 草稿增量过隐私遮蔽（尽力而为）：跨帧截断的漏网号码由
+                        # record_data → save_answer 的 sanitize_answer 统一兜底
+                        if event['event'] == 'delta':
+                            event = {'event': 'delta',
+                                     'data': {'text': moderation.mask_stream_delta(event['data'].get('text', ''))}}
                         yield event
     except Exception as exc:
         logger.warning('Agent Q&A stream unavailable: %s', type(exc).__name__)

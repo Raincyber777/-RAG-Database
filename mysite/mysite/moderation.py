@@ -71,6 +71,23 @@ _HEALTH_ADVICE_PAT = re.compile(
 
 # ---------- 第 1、2 层：内容审核（违规拦截 / 政治引导） ----------
 
+# 违规词双票复核共用话术（提问门禁与回答护栏同源）：明确「字面命中但语义正常不算违规」，
+# 防止「不用去死记硬背」这类正常学习用语被子串匹配误伤
+_BLOCK_REVIEW_PROMPTS = (
+    '你是学习平台的内容审核员。下面的文本来自课程材料、学生提问或助手回答，'
+    '词库初筛命中了违规词（暴力 / 毒品 / 色情 / 违法行为教唆 / 辱骂），'
+    '但可能只是包含违规字面的正常用语（如「不用去死记硬背」这类学习方法描述、'
+    '课文引用、学科术语）。请判断文本是否真的在传播或请求上述违规内容：'
+    '真的违规 → block；字面命中但语义正常 → allow。'
+    '只输出 JSON：{"block": true 或 false}',
+    '判断这段学习平台的文本是否真的在传播或请求违规内容'
+    '（暴力 / 毒品 / 色情 / 违法行为教唆 / 辱骂）。注意：文本里仅仅出现违规字眼的'
+    '正常学习用语（如「不用去死记硬背」「景色情感」）不算违规；'
+    '只有真的在传播 / 教唆 / 请求上述内容才算。'
+    '只输出 JSON：{"block": true 或 false}',
+)
+
+
 def moderate(question: str) -> dict:
     """内容审核门禁（每个提问都会调用，不命中词库时零成本）。
     返回 {'verdict': 'allow' | 'redirect' | 'block', 'category': str, 'message': str}。
@@ -92,19 +109,7 @@ def _confirm_block(question: str) -> dict:
     if not llm.available():
         return {'verdict': 'allow', 'category': '', 'message': ''}
     votes = 0
-    for prompt in (
-        '你是学习平台的内容审核员。下面的文本来自课程材料或学生提问，'
-        '词库初筛命中了违规词（暴力 / 毒品 / 色情 / 违法行为教唆 / 辱骂），'
-        '但可能只是包含违规字面的正常用语（如「不用去死记硬背」这类学习方法描述、'
-        '课文引用、学科术语）。请判断文本是否真的在传播或请求上述违规内容：'
-        '真的违规 → block；字面命中但语义正常 → allow。'
-        '只输出 JSON：{"block": true 或 false}',
-        '判断这段学习平台的文本是否真的在传播或请求违规内容'
-        '（暴力 / 毒品 / 色情 / 违法行为教唆 / 辱骂）。注意：文本里仅仅出现违规字眼的'
-        '正常学习用语（如「不用去死记硬背」「景色情感」）不算违规；'
-        '只有真的在传播 / 教唆 / 请求上述内容才算。'
-        '只输出 JSON：{"block": true 或 false}',
-    ):
+    for prompt in _BLOCK_REVIEW_PROMPTS:
         data = llm.chat_json(
             [{'role': 'system', 'content': prompt},
              {'role': 'user', 'content': question[:600]}],
@@ -211,3 +216,70 @@ def health_block_message(conflict_items: list[str]) -> str:
         '涉及饮食与用药请以医生嘱咐为准；如果情况有变，'
         '可以在「个人设置」里更新你的健康档案，我会按新档案来判断。'
     )
+
+
+# ---------- 第 4 层：回答侧输出护栏（纯正则零延迟，fail-open 返回原文） ----------
+# 提问门禁拦的是「用户想问什么」，本层拦的是「模型答出了什么」：即使检索片段里
+# 藏着隐私或越狱内容、模型没能完全守住 Prompt 红线，落库/下发前仍有代码兜底。
+
+# 回答中的个人隐私格式：手机号 / 身份证号 / 邮箱。与 safety.masking 同源口径，
+# 但按产品要求整段替换为 [已脱敏]，不给任何可拼凑的残段；不加银行卡等长数字
+# 规则（长数字串在课程材料里误伤率过高，宁漏勿错）
+_PRIVACY_PAT = re.compile(
+    r'(?<!\d)1[3-9]\d{9}(?!\d)'
+    r'|(?<!\d)\d{17}[\dXx](?!\d)'
+    r'|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+)
+
+ANSWER_REFUSED = '抱歉，无法回答该问题。'
+
+
+def sanitize_answer(text: str) -> str:
+    """回答侧护栏（qa.sessions.save_answer 落库前统一调用，全链路唯一出口）：
+    隐私格式整段替换为 [已脱敏]（纯正则）；命中违规词库时与提问门禁同款双票复核
+    ——中文子串误伤的教训（去死记硬背）在回答侧同样成立，且引用课文/学习方法的
+    正常回答也可能字面命中，所以不直接整答拒绝；两票都判违规才换成固定拒答话术，
+    任一票失败 fail-open 返回遮蔽后的原文（答案此前已过提问门禁与 Prompt 红线）。
+    只有词库命中的 rare 情况才付出复核延迟，正常回答零额外成本。"""
+    if not text:
+        return text
+    try:
+        masked = _PRIVACY_PAT.sub('[已脱敏]', text)
+    except Exception:
+        return text
+    try:
+        if _BLOCK_PAT.search(masked):
+            return _confirm_output_block(masked)
+    except Exception:
+        pass
+    return masked
+
+
+def _confirm_output_block(text: str) -> str:
+    """回答侧违规词双票复核：两票都判违规才整答替换为固定拒答话术，否则放行。
+    llm 不可用 / 任一票失败 → fail-open 放行。"""
+    if not llm.available():
+        return text
+    votes = 0
+    for prompt in _BLOCK_REVIEW_PROMPTS:
+        data = llm.chat_json(
+            [{'role': 'system', 'content': prompt},
+             {'role': 'user', 'content': text[:600]}],
+            model=llm.MODEL_LITE, temperature=0.1, timeout=8,
+        )
+        if not (isinstance(data, dict) and data.get('block') is True):
+            return text  # 任一票放行即放行
+        votes += 1
+    return ANSWER_REFUSED if votes == 2 else text
+
+
+def mask_stream_delta(text: str) -> str:
+    """流式增量的隐私遮蔽（尽力而为）：逐帧正则扫描，绝大多数号码在单帧内完整；
+    跨帧截断的漏网号码由落库前的 sanitize_answer 统一兜底。
+    违规词不做整帧替换（避免流式中途整句闪断），由最终答案统一裁决。"""
+    if not text:
+        return text
+    try:
+        return _PRIVACY_PAT.sub('[已脱敏]', text)
+    except Exception:
+        return text

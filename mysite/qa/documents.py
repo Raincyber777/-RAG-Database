@@ -9,7 +9,7 @@ from contextlib import closing
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
-from mysite import llm
+from mysite import llm, moderation
 from notes.services import _read_doc
 
 from .sessions import save_answer
@@ -86,7 +86,7 @@ def doc_events(session, user, note, question, docs, *, profile_updated=False, an
         with closing(stream) as gen:
             for text in gen:
                 parts.append(text)
-                yield 'delta', {'text': text}
+                yield 'delta', {'text': moderation.mask_stream_delta(text)}
         answer = ''.join(parts).strip()
         if not answer:
             raise RuntimeError('Empty doc answer')

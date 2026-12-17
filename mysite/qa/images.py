@@ -17,6 +17,7 @@ from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from rest_framework.exceptions import APIException, NotFound, ValidationError
 
+from mysite import moderation
 from .models import QaRecord
 from .sessions import save_answer
 
@@ -152,7 +153,7 @@ def image_events(session, user, note, question, images, *, profile_updated=False
         with closing(vision_tokens(question, images)) as tokens:
             for text in tokens:
                 parts.append(text)
-                yield 'delta', {'text': text}
+                yield 'delta', {'text': moderation.mask_stream_delta(text)}
         answer = ''.join(parts).strip()
         if not answer:
             raise RuntimeError('Empty vision answer')

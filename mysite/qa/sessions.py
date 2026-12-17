@@ -7,6 +7,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIView
 from rest_framework.permissions import IsAuthenticated
+from mysite import moderation
 from .models import QaSession, QaRecord
 from notes.models import Note
 
@@ -81,6 +82,12 @@ def prepare_session(user, data, resolved_note):
 
 def save_answer(session, **values):
     # Serialize with delete so an in-flight answer cannot resurrect a deleted conversation.
+    # 回答侧输出护栏：所有链路（普通/流式/agent/文档附件/图片）的答案落库前在此统一
+    # 过 sanitize_answer——隐私格式脱敏 + 违规词整答拒绝；正则零延迟，异常 fail-open。
+    values['answer'] = moderation.sanitize_answer(str(values.get('answer') or ''))
+    followups = values.get('followups')
+    if isinstance(followups, list):
+        values['followups'] = [moderation.sanitize_answer(str(x)) for x in followups]
     with transaction.atomic():
         current = QaSession.objects.select_for_update().get(pk=session.pk)
         if current.deleted:
