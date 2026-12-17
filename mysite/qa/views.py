@@ -236,6 +236,37 @@ def _session_history(user, session_ref: str, limit: int = 3) -> list[tuple[str, 
     return [(p['question'], p['answer'][:300]) for p in reversed(prior)]
 
 
+def _related_history(user, question: str, exclude_ref: str, limit: int = 2) -> list[dict]:
+    """跨会话相关历史：当前问题向量 vs 本人其他会话的问答记录问题向量（余弦，JSON 存储同
+    NoteChunk.embedding 口径；量级几百条 Python 毫秒级，量大后平迁 pgvector）。
+    只召回其他会话（同会话近几轮已单独注入）；阈值宁缺毋滥；任何异常 fail-open 返回 []。
+    返回 [{'q','a','score'}]，已按相关度降序。"""
+    try:
+        if not QaRecord.objects.filter(user=user).exclude(question_vec=[]).exists():
+            return []
+        qvec = (llm.embed([question[:200]]) or [None])[0]
+        if not qvec:
+            return []
+        rows = (QaRecord.objects.filter(user=user)
+                .exclude(session__deleted=True)
+                .exclude(session_ref=exclude_ref)
+                .exclude(question_vec=[])
+                .order_by('-created_at').values('question', 'answer', 'question_vec')[:400])
+        scored = []
+        for r in rows:
+            vec = r['question_vec']
+            if not vec or len(vec) != len(qvec):
+                continue
+            score = rag._cosine(qvec, vec)
+            if score >= 0.55 and (r['answer'] or '').strip():
+                scored.append((score, r))
+        scored.sort(key=lambda t: t[0], reverse=True)
+        return [{'q': r['question'][:160], 'a': r['answer'][:300], 'score': round(score, 3)}
+                for score, r in scored[:limit]]
+    except Exception:
+        return []
+
+
 def _rewrite_question(user, session_ref: str, question: str) -> tuple[str, bool]:
     """会话内追问改写：结合本会话最近两轮把「那第二种呢？」改写成独立完整的问题，
     检索与生成都用改写结果；同时判定是否为与学习无关的寒暄闲聊（供引擎路由，
@@ -304,8 +335,11 @@ def _prepare_ask(user, data: dict) -> dict:
                 'profile_updated': profile_updated, 'moderate': verdict}
     if data.get('images') or data.get('image_record_id') or data.get('documents'):
         rewrite, chitchat = '', False  # 附件提问不按闲聊路由，也不做会话改写（问题围绕附件本身）
+        related = []
     else:
         rewrite, chitchat = _rewrite_question(user, data.get('session_ref', ''), question)
+        # 跨会话相关历史召回（闲聊不需要；用改写后的问题匹配，指代已被消解）
+        related = [] if chitchat else _related_history(user, rewrite or question, data.get('session_ref', ''))
     if not chitchat and is_chitchat(question):
         chitchat = True
     if not chitchat and is_meta_question(question):
@@ -316,6 +350,7 @@ def _prepare_ask(user, data: dict) -> dict:
         'rewrite': rewrite,
         'profile_updated': profile_updated,
         'chitchat': chitchat,
+        'related': related,
     }
 
 
@@ -574,7 +609,8 @@ class AskView(APIView):
                          and (data.get('note_id') is not None or session.note_id))
             if use_agent:
                 result = agent_bridge.answer(request.user, note, question,
-                                             history=_session_history(request.user, data.get('session_ref', '')))
+                                             history=_session_history(request.user, data.get('session_ref', '')),
+                                             related=prep.get('related') or [])
                 answer, refs, followups = result['answer'], result['references'], result['followups']
                 tail = moderation.MEDICAL_DISCLAIMER
                 if moderation.health_advice_hit(question) and '不构成医疗建议' not in answer:
@@ -593,9 +629,10 @@ class AskView(APIView):
                     elif upload_qa is not None:
                         answer, refs, followups = upload_qa
                     else:
-                        # 通用问答带本会话最近几轮：承接式闲聊（「来吧」）才接得住上文
+                        # 通用问答带本会话最近几轮 + 跨会话相关历史：承接式闲聊与「之前说的」都接得住
                         hist = _session_history(request.user, data.get('session_ref', ''))
-                        result = rag.answer_general(prep['rewrite'] or question, hist)
+                        result = rag.answer_general(prep['rewrite'] or question, hist,
+                                                    related=prep.get('related') or [])
                         if result is not None:
                             answer, refs, followups = result
                         else:
@@ -796,7 +833,8 @@ class AskStreamView(APIView):
                             break
                 elif use_agent:
                     with closing(agent_bridge.stream(user, note, question,
-                                                     history=_session_history(user, data.get('session_ref', '')))) as events:
+                                                     history=_session_history(user, data.get('session_ref', '')),
+                                                     related=prep.get('related') or [])) as events:
                         for event in events:
                             if event['event'] == 'delta':
                                 buf += event['data'].get('text', '')
@@ -850,9 +888,10 @@ class AskStreamView(APIView):
                             else:
                                 try:
                                     if general:
-                                        # 通用问答带本会话最近几轮：承接式闲聊（「来吧」）才接得住上文
+                                        # 通用问答带本会话最近几轮 + 跨会话相关历史
                                         hist = _session_history(user, data.get('session_ref', ''))
-                                        gen = rag.answer_stream_general(rag_question, hist)
+                                        gen = rag.answer_stream_general(rag_question, hist,
+                                                                        related=prep.get('related') or [])
                                     else:
                                         gen = rag.answer_stream(note, rag_question)
                                     for ev in gen:

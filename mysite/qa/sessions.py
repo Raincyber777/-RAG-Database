@@ -7,7 +7,7 @@ from rest_framework import serializers
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIView
 from rest_framework.permissions import IsAuthenticated
-from mysite import moderation
+from mysite import llm, moderation
 from .models import QaSession, QaRecord
 from notes.models import Note
 
@@ -88,6 +88,16 @@ def save_answer(session, **values):
     followups = values.get('followups')
     if isinstance(followups, list):
         values['followups'] = [moderation.sanitize_answer(str(x)) for x in followups]
+    # 跨对话记忆：问题向量化（同 NoteChunk.embedding 口径）。失败不阻断落库，
+    # 记录只是不可被后续跨会话召回；llm 不可用时同样静默跳过。
+    question_text = str(values.get('question') or '').strip()
+    if question_text and not values.get('question_vec'):
+        try:
+            vec = llm.embed([question_text[:200]])
+            if vec and vec[0]:
+                values['question_vec'] = vec[0]
+        except Exception:
+            pass
     with transaction.atomic():
         current = QaSession.objects.select_for_update().get(pk=session.pk)
         if current.deleted:

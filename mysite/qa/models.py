@@ -51,6 +51,9 @@ class QaRecord(models.Model):
     profile_updated = models.BooleanField('本次更新了健康档案', default=False)  # done 事件带给前端提示
     # 审核标记：''/political(政治引导)/health_block(禁忌拦截)；非空的不进训练样本池
     moderation = models.CharField('审核标记', max_length=20, blank=True, default='')
+    # 跨对话记忆：问题向量（1024 维 float 列表，JSON 存储与 NoteChunk.embedding 同口径）；
+    # 提问时与本人其他会话的记录做余弦召回（views._related_history）；空列表=未向量化（召回跳过）
+    question_vec = models.JSONField('问题向量', default=list, blank=True)
     created_at = models.DateTimeField('提问时间', auto_now_add=True)
 
     class Meta:
