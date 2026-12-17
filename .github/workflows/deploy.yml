@@ -106,8 +106,8 @@ jobs:
           DJANGO_DEBUG=False
           # ALLOWED_HOSTS：代码内置 + www 子域 + 仓库变量 RAG_ALLOWED_HOSTS_EXTRA（逗号分隔追加新域名，
           # 没配则不加——此前硬编码覆盖 /etc/rag-backend.env，导致手动加过的 host 每次部署都被抹掉）
-          RAG_ALLOWED_HOSTS=39.96.61.195,localhost,127.0.0.1,www.xn--48sr1x1rtf3j.com${EXTRA_HOSTS:+,$EXTRA_HOSTS}
-          RAG_CSRF_ORIGINS=http://39.96.61.195:8081,http://39.96.61.195:8082,https://www.xn--48sr1x1rtf3j.com,https://xn--48sr1x1rtf3j.com
+          RAG_ALLOWED_HOSTS=39.96.61.195,localhost,127.0.0.1,www.xn--48sr1x1rtf3j.com,admin.xn--48sr1x1rtf3j.com${EXTRA_HOSTS:+,$EXTRA_HOSTS}
+          RAG_CSRF_ORIGINS=http://39.96.61.195:8081,http://39.96.61.195:8082,https://www.xn--48sr1x1rtf3j.com,https://xn--48sr1x1rtf3j.com,https://admin.xn--48sr1x1rtf3j.com
           # 注册验证码通道（留空 = 该通道未开通，前端自动隐藏对应选项）
           RAG_EMAIL_USER=$EMAIL_USER
           RAG_EMAIL_PASSWORD=$EMAIL_PASSWORD
