@@ -74,7 +74,7 @@ def issue_code(channel: str, target: str, purpose: str = 'register', deliver: bo
 
     if deliver:
         if channel == VerificationCode.Channel.EMAIL:
-            _send_email(target, code)
+            _send_email(target, code, purpose=purpose)
         else:
             _send_sms(target, code)
     else:
@@ -103,26 +103,35 @@ def check_code(channel: str, target: str, code: str, purpose: str = 'register') 
 
 # ---------- 通道实现 ----------
 
-def _send_email(to: str, code: str) -> None:
-    """QQ / 163 等个人邮箱 SMTP（465 SSL + 授权码），未配置账号时抛错"""
+def _send_email(to: str, code: str, purpose: str = 'register') -> None:
+    """QQ / 163 等个人邮箱 SMTP（465 SSL + 授权码），未配置账号时抛错；文案随用途区分注册 / 重置密码"""
     if not (settings.EMAIL_HOST_USER and settings.EMAIL_HOST_PASSWORD):
         raise CodeSendError('验证码服务未配置，请联系管理员')
-    subject = '【智学纪要】注册验证码'
-    text = f'您正在注册智学纪要账号，验证码：{code}，{CODE_TTL_SECONDS // 60} 分钟内有效。若非本人操作请忽略本邮件。'
+    is_reset = purpose == 'reset_password'
+    subject = '【智学纪要】密码重置验证码' if is_reset else '【智学纪要】注册验证码'
+    action_tip = (
+        '您正在通过邮箱验证码找回智学纪要账号的登录密码，请输入以下验证码完成重置：'
+        if is_reset
+        else '您正在注册智学纪要账号，请输入以下验证码完成注册：'
+    )
+    plain_action = (
+        f'您正在重置智学纪要账号的登录密码，验证码：{code}，{CODE_TTL_SECONDS // 60} 分钟内有效。若非本人操作请忽略本邮件并及时检查账号安全。'
+        if is_reset
+        else f'您正在注册智学纪要账号，验证码：{code}，{CODE_TTL_SECONDS // 60} 分钟内有效。若非本人操作请忽略本邮件。'
+    )
     html = (
         f'<div style="font-family:system-ui,-apple-system,Segoe UI,PingFang SC,sans-serif;'
         f'max-width:420px;margin:0 auto;padding:28px;border-radius:12px;'
         f'border:1px solid #e6e9f0;color:#1a2233">'
-        f'<h2 style="margin:0 0 14px;font-size:17px">智学纪要 · 注册验证码</h2>'
-        f'<p style="margin:0 0 18px;color:#5a6478;font-size:14px;line-height:1.7">'
-        f'您正在注册智学纪要账号，请输入以下验证码完成注册：</p>'
+        f'<h2 style="margin:0 0 14px;font-size:17px">智学纪要 · {"密码重置" if is_reset else "注册"}验证码</h2>'
+        f'<p style="margin:0 0 18px;color:#5a6478;font-size:14px;line-height:1.7">{action_tip}</p>'
         f'<p style="margin:0 0 18px;font-size:30px;font-weight:700;letter-spacing:8px;color:#3b5bfd">{code}</p>'
         f'<p style="margin:0;color:#98a1b3;font-size:12.5px">'
         f'验证码 {CODE_TTL_SECONDS // 60} 分钟内有效。若非本人操作，请忽略本邮件。</p></div>'
     )
     try:
         mail = EmailMultiAlternatives(
-            subject=subject, body=text,
+            subject=subject, body=plain_action,
             from_email=settings.DEFAULT_FROM_EMAIL or settings.EMAIL_HOST_USER, to=[to],
         )
         mail.attach_alternative(html, 'text/html')

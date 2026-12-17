@@ -20,7 +20,7 @@ from mysite.utils import IsAdminRole, IsSuperRole, ensure_not_demo
 from .models import VerificationCode
 from .serializers import (
     AdminCreateSerializer, ChangeEmailSerializer, ChangePasswordSerializer,
-    ChangePhoneSerializer, ProfileSerializer, RegisterSerializer,
+    ChangePhoneSerializer, ForgotPasswordSerializer, ProfileSerializer, RegisterSerializer,
     ResetPasswordSerializer, UserSerializer,
 )
 from .verification import (
@@ -70,6 +70,7 @@ class CodeSendView(APIView):
     """
     POST /api/auth/code/send/ —— 发送验证码
     purpose=register（默认）：channel=email|phone + target=目标，目标不能已被注册
+    purpose=reset_password：channel=email + target=注册邮箱，邮箱必须已注册（忘记密码自助找回）
     purpose=change_phone|change_email：仅限已登录，验证码固定发往账号绑定邮箱
     """
 
@@ -79,10 +80,21 @@ class CodeSendView(APIView):
         purpose = (request.data.get('purpose') or 'register').strip()
         if purpose not in (VerificationCode.Purpose.REGISTER,
                            VerificationCode.Purpose.CHANGE_PHONE,
-                           VerificationCode.Purpose.CHANGE_EMAIL):
+                           VerificationCode.Purpose.CHANGE_EMAIL,
+                           VerificationCode.Purpose.RESET_PASSWORD):
             return Response({'detail': '用途不合法'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if purpose == VerificationCode.Purpose.REGISTER:
+        if purpose == VerificationCode.Purpose.RESET_PASSWORD:
+            channel = VerificationCode.Channel.EMAIL
+            target = (request.data.get('target') or '').strip().lower()
+            try:
+                django_validate_email(target)
+            except Exception:
+                return Response({'detail': '邮箱格式不正确'}, status=status.HTTP_400_BAD_REQUEST)
+            # 未注册的邮箱不发码：找回流程要求账号存在
+            if not User.objects.filter(email=target).exists():
+                return Response({'detail': '该邮箱未注册，请先注册或联系管理员重置密码'}, status=status.HTTP_400_BAD_REQUEST)
+        elif purpose == VerificationCode.Purpose.REGISTER:
             channel = (request.data.get('channel') or '').strip()
             target = (request.data.get('target') or '').strip()
             if channel not in (VerificationCode.Channel.EMAIL, VerificationCode.Channel.PHONE):
@@ -224,6 +236,25 @@ class ChangePasswordView(APIView):
         request.user.set_password(ser.validated_data['new_password'])
         request.user.save()
         return Response({'detail': '密码修改成功'})
+
+
+class ForgotPasswordView(APIView):
+    """POST /api/auth/password/forgot/ —— 忘记密码自助找回（无需登录）
+    注册邮箱收码验证身份后直接设置新密码；停用账号不可自助找回"""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        ser = ForgotPasswordSerializer(data=request.data)
+        ser.is_valid(raise_exception=True)
+        user = User.objects.filter(email=ser.validated_data['email']).first()
+        if user is None:
+            return Response({'detail': '该邮箱未注册，请先注册或联系管理员重置密码'}, status=status.HTTP_400_BAD_REQUEST)
+        if user.status == User.Status.DISABLED:
+            return Response({'detail': '该账号已被停用，请联系管理员'}, status=status.HTTP_403_FORBIDDEN)
+        user.set_password(ser.validated_data['password'])
+        user.save(update_fields=['password'])
+        return Response({'detail': '密码已重置，请使用新密码登录'})
 
 
 # ---------- 管理端：账号管理 ----------

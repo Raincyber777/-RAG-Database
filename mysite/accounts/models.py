@@ -54,6 +54,7 @@ class VerificationCode(models.Model):
         REGISTER = 'register', '注册'
         CHANGE_PHONE = 'change_phone', '更换手机号'
         CHANGE_EMAIL = 'change_email', '更换邮箱'
+        RESET_PASSWORD = 'reset_password', '重置密码'
 
     channel = models.CharField('发送通道', max_length=10, choices=Channel.choices, db_index=True)
     target = models.CharField('接收目标（邮箱统一小写）', max_length=254)

@@ -221,3 +221,28 @@ class ChangeEmailSerializer(_ChangeContactSerializer):
 
     def validate_email(self, value):
         return _check_email_unique(value, exclude_pk=self.context['request'].user.pk)
+
+
+class ForgotPasswordSerializer(serializers.Serializer):
+    """忘记密码自助找回（登录页，无需登录）：注册邮箱收码验证身份后直接设置新密码"""
+
+    email = serializers.EmailField()
+    code = serializers.CharField(min_length=6, max_length=6)
+    # 与管理端重置密码同一强度（至少 8 位）
+    password = serializers.CharField(min_length=8, write_only=True)
+
+    def validate_email(self, value):
+        email = (value or '').strip().lower()
+        if not User.objects.filter(email=email).exists():
+            raise serializers.ValidationError('该邮箱未注册，请先注册或联系管理员重置密码')
+        return email
+
+    def validate_code(self, value):
+        return value.strip()
+
+    def validate(self, attrs):
+        try:
+            check_code('email', attrs['email'], attrs['code'], purpose='reset_password')
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+        return attrs
