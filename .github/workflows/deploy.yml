@@ -56,6 +56,7 @@ jobs:
           SMS_SIGN: ${{ secrets.RAG_SMS_SIGN_NAME }}
           SMS_TEMPLATE: ${{ secrets.RAG_SMS_TEMPLATE_CODE }}
           TAVILY_KEY: ${{ secrets.TAVILY_API_KEY }}
+          EXTRA_HOSTS: ${{ vars.RAG_ALLOWED_HOSTS_EXTRA }}
           OSS_BUCKET_NAME: ${{ secrets.OSS_BUCKET }}
           OSS_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
@@ -103,8 +104,10 @@ jobs:
           # Django SECRET_KEY（配置了 DJANGO_SECRET_KEY secret 才写入；未配置时为空行，回退 settings.py 默认值）
           $SK_LINE
           DJANGO_DEBUG=False
-          RAG_ALLOWED_HOSTS=39.96.61.195,localhost,127.0.0.1
-          RAG_CSRF_ORIGINS=http://39.96.61.195:8081,http://39.96.61.195:8082
+          # ALLOWED_HOSTS：代码内置 + www 子域 + 仓库变量 RAG_ALLOWED_HOSTS_EXTRA（逗号分隔追加新域名，
+          # 没配则不加——此前硬编码覆盖 /etc/rag-backend.env，导致手动加过的 host 每次部署都被抹掉）
+          RAG_ALLOWED_HOSTS=39.96.61.195,localhost,127.0.0.1,www.xn--48sr1x1rtf3j.com${EXTRA_HOSTS:+,$EXTRA_HOSTS}
+          RAG_CSRF_ORIGINS=http://39.96.61.195:8081,http://39.96.61.195:8082,https://www.xn--48sr1x1rtf3j.com,https://xn--48sr1x1rtf3j.com
           # 注册验证码通道（留空 = 该通道未开通，前端自动隐藏对应选项）
           RAG_EMAIL_USER=$EMAIL_USER
           RAG_EMAIL_PASSWORD=$EMAIL_PASSWORD
