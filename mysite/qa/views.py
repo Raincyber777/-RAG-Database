@@ -23,6 +23,7 @@ from rest_framework.views import APIView
 
 from mysite.utils import IsAdminRole, ensure_not_demo
 from mysite import llm, moderation, rag
+from mysite import membership
 from notes.models import Note, NoteChunk
 from safety.masking import mask_contact, mask_health_detail
 from safety.models import HealthProfile, SensitiveAuditLog
@@ -329,6 +330,11 @@ def _prepare_ask(user, data: dict) -> dict:
     if verdict['verdict'] == 'block':
         _audit(user, 'blocked', 'block', question)
         return {'reject': verdict['message']}
+    # 会员/配额门禁：普通用户月度免费额度（管理员 / 会员不受限），超额引导开通会员
+    quota_msg = membership.qa_quota_gate(user)
+    if quota_msg:
+        _audit(user, 'quota', 'reject', question)
+        return {'reject': quota_msg, 'quota': True}
     profile_updated, blocked = _health_gate(user, question)
     if blocked:
         return {'health_block': blocked, 'question': question, 'rewrite': '',
@@ -557,7 +563,8 @@ class AskView(APIView):
         docs = [extract_doc_text(f) for f in data.get('documents', [])]
         prep = _prepare_ask(request.user, data)
         if 'reject' in prep:
-            return Response({'detail': prep['reject'], 'category': 'blocked'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'detail': prep['reject'],
+                             'category': 'quota' if prep.get('quota') else 'blocked'}, status=status.HTTP_400_BAD_REQUEST)
         question = prep['question']
         moderation_flag = ''
         use_agent = False
@@ -760,7 +767,7 @@ class AskStreamView(APIView):
             try:
                 prep = _prepare_ask(user, data)
                 if 'reject' in prep:
-                    yield _sse('blocked', {'category': 'blocked', 'message': prep['reject']})
+                    yield _sse('blocked', {'category': 'quota' if prep.get('quota') else 'blocked', 'message': prep['reject']})
                     return
                 question = prep['question']
                 rag_question = prep['rewrite'] or question
@@ -801,6 +808,10 @@ class AskStreamView(APIView):
                 elif filegen_kind:
                     # 文件生成意图（千问/豆包式）：问题里带「生成/做一份 … PPT/文档/提纲」等
                     # → 综合绑定纪要（若有）+ 需求描述产出文件，回答气泡附下载卡片（done.file）
+                    filegen_gate = membership.filegen_gate(user)
+                    if filegen_gate:
+                        yield _sse('blocked', {'category': 'quota', 'message': filegen_gate})
+                        return
                     yield _sse('status', {'stage': 'generating'})
                     try:
                         from study.generator import generate_export_file

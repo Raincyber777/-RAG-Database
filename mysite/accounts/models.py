@@ -26,6 +26,9 @@ class User(AbstractUser):
     phone = models.CharField('手机号', max_length=11, unique=True)
     role = models.CharField('角色', max_length=10, choices=Role.choices, default=Role.USER)
     status = models.CharField('状态', max_length=10, choices=Status.choices, default=Status.ACTIVE)
+    # 会员体系（虚拟付费演示）：管理员角色天然全功能不受限；到期时间空 = 永久会员
+    is_vip = models.BooleanField('会员', default=False)
+    vip_expire_at = models.DateTimeField('会员到期时间', null=True, blank=True)
     avatar = models.ImageField('头像', upload_to='avatars/', blank=True, null=True)
     created_at = models.DateTimeField('注册时间', auto_now_add=True)
 
@@ -41,6 +44,11 @@ class User(AbstractUser):
     @property
     def is_admin_role(self) -> bool:
         return self.role in (self.Role.ADMIN, self.Role.SUPER)
+
+    @property
+    def is_vip_active(self) -> bool:
+        """会员是否生效中：已开通且未过期（过期自动降级为免费档）"""
+        return bool(self.is_vip) and (self.vip_expire_at is None or self.vip_expire_at >= timezone.now())
 
 
 class VerificationCode(models.Model):

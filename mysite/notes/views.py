@@ -19,6 +19,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mysite import membership
 from mysite.utils import IsAdminRole, ensure_not_demo
 
 from .models import Note
@@ -54,6 +55,12 @@ class NoteListCreateView(ListCreateAPIView):
     def create(self, request, *args, **kwargs):
         serializer = NoteCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        # 会员/配额门禁：免费档月度纪要配额 + 视频纪要会员专属（管理员 / 会员不受限）
+        source = serializer.validated_data.get('source')
+        ext = (source.name or '').rsplit('.', 1)[-1].lower() if source else ''
+        gate = membership.notes_gate(request.user, is_video=ext in NoteCreateSerializer.VIDEO_EXT)
+        if gate:
+            return Response({'detail': gate}, status=status.HTTP_403_FORBIDDEN)
         self.perform_create(serializer)
         return Response(NoteSerializer(serializer.instance).data, status=status.HTTP_201_CREATED)
 

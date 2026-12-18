@@ -11,6 +11,8 @@ urlpatterns = [
     path('auth/refresh/', TokenRefreshView.as_view()),  # access 过期后用 refresh 换新
     path('auth/logout/', views.LogoutView.as_view()),
     path('auth/me/', views.MeView.as_view()),
+    # 会员中心（虚拟付费演示）：档位 / 当月配额查询 + 虚拟购买开通
+    path('auth/membership/', views.MembershipView.as_view()),
     path('auth/password/', views.ChangePasswordView.as_view()),
     path('auth/password/forgot/', views.ForgotPasswordView.as_view()),
     # 注册验证码：先查可用接收方式，再发码，最后带码注册
@@ -26,4 +28,5 @@ urlpatterns = [
     path('admin/accounts/batch_reset_password/', views.AdminAccountBatchResetPasswordView.as_view()),
     path('admin/accounts/<int:pk>/reset_password/', views.AdminAccountResetPasswordView.as_view()),
     path('admin/accounts/<int:pk>/toggle_status/', views.AdminAccountToggleStatusView.as_view()),
+    path('admin/accounts/<int:pk>/vip/', views.AdminAccountVipView.as_view()),
 ]

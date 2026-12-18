@@ -3,10 +3,13 @@
 - 统一登录 / 注册（含验证码）/ 登出 / 个人资料 / 修改密码（两端共用）
 - 管理端账号管理：列表筛选 / 新建管理员 / 重置密码 / 停用恢复
 """
+from datetime import timedelta
+
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.validators import validate_email as django_validate_email
 from django.db.models import Q
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.generics import ListAPIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -15,6 +18,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from mysite import membership
 from mysite.utils import IsAdminRole, IsSuperRole, ensure_not_demo
 
 from .models import VerificationCode
@@ -225,6 +229,31 @@ class MeView(APIView):
         return Response(UserSerializer(request.user).data)
 
 
+class MembershipView(APIView):
+    """GET /api/auth/membership/ —— 当前档位与当月配额使用情况；
+    POST —— 虚拟购买会员（演示环境不接真实支付，选择套餐直接开通/续期）"""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(membership.status_payload(request.user))
+
+    def post(self, request):
+        plan = (request.data.get('plan') or '').strip()
+        days = {'month': 30, 'quarter': 90, 'year': 365}.get(plan)
+        if not days:
+            return Response({'detail': '套餐参数有误（month / quarter / year）'}, status=status.HTTP_400_BAD_REQUEST)
+        u = request.user
+        if u.is_admin_role:
+            return Response({'detail': '管理员账号全功能开放，无需开通会员'}, status=status.HTTP_400_BAD_REQUEST)
+        # 续期叠加：当前会员未到期则从到期日起顺延，否则从现在起算
+        base = u.vip_expire_at if (u.is_vip and u.vip_expire_at and u.vip_expire_at >= timezone.now()) else timezone.now()
+        u.is_vip = True
+        u.vip_expire_at = base + timedelta(days=days)
+        u.save(update_fields=['is_vip', 'vip_expire_at'])
+        return Response({'user': UserSerializer(u).data, **membership.status_payload(u)})
+
+
 class ChangePasswordView(APIView):
     """POST /api/auth/password/ —— 修改密码（验证原密码）"""
 
@@ -360,4 +389,31 @@ class AdminAccountToggleStatusView(APIView):
             User.Status.DISABLED if target.status == User.Status.ACTIVE else User.Status.ACTIVE
         )
         target.save()
+        return Response(UserSerializer(target).data)
+
+
+class AdminAccountVipView(APIView):
+    """POST /api/admin/accounts/{id}/vip/ —— 开通 / 关闭会员（虚拟付费演示：管理员手动开通）
+    body: { months?: 1~36 }（默认 1 个月）；已开通则关闭"""
+
+    permission_classes = [IsAuthenticated, IsAdminRole]
+
+    def post(self, request, pk):
+        target = User.objects.filter(pk=pk).first()
+        if target is None:
+            return Response({'detail': '账号不存在'}, status=status.HTTP_404_NOT_FOUND)
+        if target.is_admin_role:
+            return Response({'detail': '管理员 / 超管账号全功能开放，无需会员'}, status=status.HTTP_400_BAD_REQUEST)
+        if target.is_vip:
+            target.is_vip = False
+            target.vip_expire_at = None
+        else:
+            try:
+                months = max(1, min(36, int(request.data.get('months') or 1)))
+            except (TypeError, ValueError):
+                months = 1
+            base = target.vip_expire_at if (target.vip_expire_at and target.vip_expire_at >= timezone.now()) else timezone.now()
+            target.is_vip = True
+            target.vip_expire_at = base + timedelta(days=30 * months)
+        target.save(update_fields=['is_vip', 'vip_expire_at'])
         return Response(UserSerializer(target).data)

@@ -10,6 +10,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from mysite import membership
 from notes.models import Note
 from qa.models import QaRecord
 
@@ -144,6 +145,10 @@ class StudyPlanListCreateView(APIView):
 
     def post(self, request):
         from datetime import date as _date
+        # 会员门禁：AI 学习规划是会员专属（管理员 / 会员不受限）
+        gate = membership.planner_gate(request.user)
+        if gate:
+            return Response({'detail': gate}, status=403)
         note_id = request.data.get('note_id')
         if not note_id:
             return Response({'detail': '请先选择素材纪要'}, status=400)

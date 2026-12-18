@@ -24,7 +24,7 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = [
             'id', 'name', 'phone', 'email', 'role', 'status', 'avatar',
-            'notes_count', 'questions_count', 'created_at',
+            'notes_count', 'questions_count', 'created_at', 'vip_active', 'vip_expire_at',
         ]
         read_only_fields = ['id', 'role', 'status', 'created_at']
 
@@ -38,6 +38,8 @@ class UserSerializer(serializers.ModelSerializer):
         data = super().to_representation(instance)
         # 注册时间只展示日期（与前端账号表格一致）
         data['created_at'] = instance.created_at.strftime('%Y-%m-%d')
+        # 会员到期只展示日期（vip_active 为模型属性：已开通且未过期）
+        data['vip_expire_at'] = instance.vip_expire_at.strftime('%Y-%m-%d') if instance.vip_expire_at else None
         return data
 
 
