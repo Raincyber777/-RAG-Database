@@ -19,6 +19,7 @@ class UserSerializer(serializers.ModelSerializer):
     name = serializers.CharField(source='username')
     notes_count = serializers.SerializerMethodField()
     questions_count = serializers.SerializerMethodField()
+    vip_active = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -27,6 +28,9 @@ class UserSerializer(serializers.ModelSerializer):
             'notes_count', 'questions_count', 'created_at', 'vip_active', 'vip_expire_at',
         ]
         read_only_fields = ['id', 'role', 'status', 'created_at']
+
+    def get_vip_active(self, obj) -> bool:
+        return obj.is_vip_active
 
     def get_notes_count(self, obj) -> int:
         return obj.notes.filter(status='done').count() if obj.role == 'user' else 0
