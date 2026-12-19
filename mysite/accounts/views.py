@@ -110,7 +110,8 @@ class CodeSendView(APIView):
                     return Response({'detail': '邮箱格式不正确'}, status=status.HTTP_400_BAD_REQUEST)
                 target = target.lower()
                 exists_tip = '该邮箱已注册，请直接登录'
-                user_filter = Q(email=target)
+                # iexact：Django 后台建号的邮箱可能带大写（注册链路才统一小写）
+                user_filter = Q(email__iexact=target)
             else:
                 if not PHONE_RE.match(target):
                     return Response({'detail': '手机号格式不正确'}, status=status.HTTP_400_BAD_REQUEST)
@@ -186,7 +187,9 @@ class LoginView(APIView):
             return Response({'detail': '请输入账号和密码'}, status=status.HTTP_400_BAD_REQUEST)
 
         user = User.objects.filter(
-            Q(email=account.lower()) | Q(phone=account) | Q(username=account),
+            # email 用 iexact：注册链路统一小写存储，但 Django 后台（/admin/dj/）建号
+            # 不会转小写——大小写敏感精确匹配会让后台建的号「未注册」
+            Q(email__iexact=account.lower()) | Q(phone=account) | Q(username__iexact=account),
         ).first()
         # 细分失败原因给前端展示；注意不要用 401——统一封装会把 401 当 token 过期处理
         if user is None:
@@ -276,7 +279,7 @@ class ForgotPasswordView(APIView):
     def post(self, request):
         ser = ForgotPasswordSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
-        user = User.objects.filter(email=ser.validated_data['email']).first()
+        user = User.objects.filter(email__iexact=ser.validated_data['email']).first()
         if user is None:
             return Response({'detail': '该邮箱未注册，请先注册或联系管理员重置密码'}, status=status.HTTP_400_BAD_REQUEST)
         if user.status == User.Status.DISABLED:
