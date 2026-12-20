@@ -61,6 +61,14 @@ class NoteListCreateView(ListCreateAPIView):
         gate = membership.notes_gate(request.user, is_video=ext in NoteCreateSerializer.VIDEO_EXT)
         if gate:
             return Response({'detail': gate}, status=status.HTTP_403_FORBIDDEN)
+        # 覆盖重新生成：同名旧纪要（本人，validate_title 已放行）先删除——问答 / 练习 / 知识片段随外键级联清除，
+        # 新纪要沿用原命名，表现为“在原记录上重新生成”
+        if (request.data.get('replace') in (True, 'true', 'True', 1, '1')):
+            old = Note.objects.filter(uploader=request.user, title=(serializer.validated_data.get('title') or '').strip()).first()
+            if old:
+                if old.source:
+                    old.source.delete(save=False)
+                old.delete()
         self.perform_create(serializer)
         return Response(NoteSerializer(serializer.instance).data, status=status.HTTP_201_CREATED)
 
