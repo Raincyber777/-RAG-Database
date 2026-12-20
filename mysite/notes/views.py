@@ -88,7 +88,8 @@ class NoteDetailView(APIView):
         return Response(NoteSerializer(self._get(request, pk)).data)
 
     def delete(self, request, pk):
-        ensure_not_demo(request.user)
+        # 不再调 ensure_not_demo：_get 已强制“本人或管理员”，演示账号删除自己上传的纪要
+        # 属于完整功能体验（评审演示也要演示删除）；他人数据本就 403，预置数据不受影响
         note = self._get(request, pk)
         if note.source:
             note.source.delete(save=False)
@@ -150,7 +151,8 @@ class CourseDeleteView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        ensure_not_demo(request.user)
+        # 删除的是 request.user 名下的课程与纪要（下方 filter 已限定 uploader=self），
+        # 演示账号删除自己的数据不设闸门（同 NoteDetailView.delete）
         course = (request.data.get('course') or '').strip()
         if not course:
             return Response({'detail': '请提供课程名'}, status=status.HTTP_400_BAD_REQUEST)
@@ -189,7 +191,7 @@ class AdminNoteBatchDeleteView(APIView):
     permission_classes = [IsAuthenticated, IsAdminRole]
 
     def post(self, request):
-        ensure_not_demo(request.user)
+        # 管理员批量删除：IsAdminRole 已限定身份（演示 student 本就不可达），不再叠加演示闸门
         ids = request.data.get('ids')
         if not isinstance(ids, list) or not ids:
             return Response({'detail': '请先勾选要删除的纪要'}, status=status.HTTP_400_BAD_REQUEST)
