@@ -318,7 +318,8 @@ def _zip_member_name(info) -> str:
 
 def _read_zip(file_path: str, note: Note | None = None) -> str:
     """压缩包抽取：逐个解出内嵌文件，按类型复用现有解析——文档 _read_doc、音频 _asr_sentences
-    （课堂材料包常是 录音 + 课件截图 + 讲义 混装）、图片 _vision_extract。
+    （课堂材料包常是 录音 + 课件截图 + 讲义 混装）、视频 有音轨走 ASR / 无人声退化抽帧画面理解、
+    图片 _vision_extract。
     跳过目录 / 隐藏文件 / __MACOSX / 嵌套压缩包；单文件与总量设上限防压缩炸弹；
     单个内嵌文件解析失败时跳过（其余文件仍可生成），全部不可解析才报错。"""
     import tempfile
@@ -326,6 +327,7 @@ def _read_zip(file_path: str, note: Note | None = None) -> str:
 
     ZIP_DOC_EXTS = ('txt', 'md', 'markdown', 'pdf', 'docx', 'pptx', 'ppsx', 'xlsx', 'csv')
     ZIP_AUDIO_EXTS = ('mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'amr', 'wma')
+    ZIP_VIDEO_EXTS = ('mp4', 'webm', 'mov', 'avi', 'mkv')
     ZIP_IMAGE_EXTS = ('png', 'jpg', 'jpeg', 'webp', 'bmp')
     parts: list[str] = []
     total = 0
@@ -336,9 +338,10 @@ def _read_zip(file_path: str, note: Note | None = None) -> str:
             if info.is_dir() or name.startswith('.') or '__MACOSX' in name:
                 continue
             ext = short.rsplit('.', 1)[-1].lower() if '.' in short else ''
-            if ext == 'zip' or (ext not in ZIP_DOC_EXTS and ext not in ZIP_AUDIO_EXTS and ext not in ZIP_IMAGE_EXTS):
+            if ext == 'zip' or (ext not in ZIP_DOC_EXTS and ext not in ZIP_AUDIO_EXTS
+                                and ext not in ZIP_VIDEO_EXTS and ext not in ZIP_IMAGE_EXTS):
                 continue   # 嵌套压缩包不递归
-            inner_max = ZIP_AUDIO_MAX if ext in ZIP_AUDIO_EXTS else ZIP_INNER_MAX
+            inner_max = ZIP_AUDIO_MAX if ext in ZIP_AUDIO_EXTS or ext in ZIP_VIDEO_EXTS else ZIP_INNER_MAX
             if info.file_size > inner_max:
                 raise RuntimeError(f'压缩包内「{short}」超过 {inner_max // 1024 // 1024}MB，请拆分后再上传')
             total += info.file_size
@@ -354,6 +357,18 @@ def _read_zip(file_path: str, note: Note | None = None) -> str:
                     # 包内录音走与直接上传录音同款的 ASR 转写（进度阶段由 _asr_sentences 自报）
                     sentences = _asr_sentences(tmp_path, note)
                     text = '\n'.join(f'[{ts}] {t}' for ts, t in sentences)
+                elif ext in ZIP_VIDEO_EXTS:
+                    # 包内视频与直接上传视频同款：有音轨走 ASR 转写，无人声 / 无音轨退化为抽帧画面理解
+                    sentences = []
+                    if _has_audio_stream(tmp_path):
+                        try:
+                            sentences = _asr_sentences(tmp_path, note)
+                        except NoSpeechError:
+                            sentences = []
+                    if sentences:
+                        text = '\n'.join(f'[{ts}] {t}' for ts, t in sentences)
+                    else:
+                        text = '\n\n'.join(_video_frames_extract(tmp_path, note))
                 elif ext in ZIP_IMAGE_EXTS:
                     if note is not None:
                         _touch(note.pk, f'识别图片 {short}')
@@ -372,7 +387,7 @@ def _read_zip(file_path: str, note: Note | None = None) -> str:
             if text:
                 parts.append(f'【文件：{short}】\n{text}')
     if not parts:
-        raise RuntimeError('压缩包中没有可解析的内容（支持 txt / md / pdf / docx / pptx / xlsx / csv / 音频 / 图片）')
+        raise RuntimeError('压缩包中没有可解析的内容（支持 txt / md / pdf / docx / pptx / xlsx / csv / 音频 / 视频 / 图片）')
     return '\n\n'.join(parts)[:TEXT_MAX]
 
 
