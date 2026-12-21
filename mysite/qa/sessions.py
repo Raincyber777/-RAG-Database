@@ -1,4 +1,5 @@
 """Database-backed conversation directory and authorized record persistence."""
+import re
 from uuid import uuid4
 from django.db import transaction
 from django.db.models import Count
@@ -9,7 +10,45 @@ from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIV
 from rest_framework.permissions import IsAuthenticated
 from mysite import llm, moderation
 from .models import QaSession, QaRecord
-from notes.models import Note
+from notes.models import Note, NoteChunk
+
+
+def _enrich_retrieval_from_references(values: dict) -> dict:
+    """agent 等链路的 done 帧不携带检索回执（retrieval 为空列表），但引用标注带有片段级线索：
+    label 对应片段 ref（录音 mm:ss / 转写原文 / 讲义），detail 即片段正文。按这两条反查知识片段，
+    补齐 retrieval 的 chunk_id——数据看板的高频知识点 / 热门追问词云依赖该字段聚合（2026-12-21）。
+    retrieval 已有值（legacy 管线自带回执）时原样返回。"""
+    if values.get('retrieval'):
+        return values
+    refs = values.get('references') or []
+    note = values.get('note')
+    if not refs or note is None:
+        return values
+    chunks = list(NoteChunk.objects.filter(note=note).only('id', 'ref', 'text'))
+    if not chunks:
+        return values
+    slim = [(c.id, (c.ref or '').strip(), re.sub(r'\s+', '', c.text or '')) for c in chunks]
+    hits: list[dict] = []
+    seen: set[int] = set()
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        label = str(ref.get('label') or ref.get('cite') or '').strip()
+        detail = re.sub(r'\s+', '', str(ref.get('detail') or ''))
+        matched = None
+        for cid, cref, ctext in slim:
+            if label and cref == label:
+                matched = cid
+                break
+            if detail and len(detail) >= 20 and ctext and (ctext.startswith(detail[:30]) or detail[:30] in ctext):
+                matched = cid
+                break
+        if matched is not None and matched not in seen:
+            seen.add(matched)
+            hits.append({'chunk_id': matched, 'ref': label})
+    if hits:
+        values['retrieval'] = hits
+    return values
 
 class SessionSerializer(serializers.ModelSerializer):
     question_count = serializers.IntegerField(read_only=True)
@@ -82,6 +121,8 @@ def prepare_session(user, data, resolved_note):
 
 def save_answer(session, **values):
     # Serialize with delete so an in-flight answer cannot resurrect a deleted conversation.
+    # 检索回执补齐：agent 等链路 retrieval 为空时按引用标注反查知识片段（看板热点依赖）
+    values = _enrich_retrieval_from_references(values)
     # 回答侧输出护栏：所有链路（普通/流式/agent/文档附件/图片）的答案落库前在此统一
     # 过 sanitize_answer——隐私格式脱敏 + 违规词整答拒绝；正则零延迟，异常 fail-open。
     values['answer'] = moderation.sanitize_answer(str(values.get('answer') or ''))
