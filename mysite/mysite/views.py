@@ -28,6 +28,7 @@ def _hot_label(text: str, limit: int) -> str:
     """片段文本 → 看板热点标签。剥掉 markdown/画面标记/序号等装饰后，按句读切出
     「完整短语」再选词——宁可标签更短，也绝不把半句话截在词中间（看板词云要求显示完整）。"""
     t = re.sub(r'\s+', ' ', _HOT_MD_RE.sub('', text or '')).strip()
+    t = re.sub(r'^(?:【[^】]*】\s*)+', '', t)  # 剥掉正文开头的引用来源标记（如【文件：xx.png】），否则截短后标签只剩'【文件'
     if not t:
         return '知识点'
     head, sep, _rest = t.partition('：')  # 定义类片段：术语半边本身就是完整标签
