@@ -115,7 +115,7 @@ def _personal_charts(user) -> dict:
     trend_delta = round((last7 - prev7) / prev7 * 100) if prev7 else None
 
     mat_names = {'audio': '音频', 'video': '视频', 'image': '图片', 'ppt': 'PPT', 'doc': '文档'}
-    mat_counts = {'音频': 0, '视频': 0, '图片': 0, 'PPT': 0, '其他': 0}
+    mat_counts = {'音频': 0, '视频': 0, '图片': 0, 'PPT': 0, '文档': 0, '其他': 0}
     for (stype,) in Note.objects.filter(uploader=user).values_list('source_type'):
         mat_counts[mat_names.get(stype or '', '其他')] += 1
     materials = [{'name': k, 'value': v} for k, v in mat_counts.items()]
