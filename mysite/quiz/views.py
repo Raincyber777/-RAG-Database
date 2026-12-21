@@ -81,7 +81,7 @@ class QuizGenerateView(APIView):
             return Response({'detail': '请选择自己的一节已完成纪要'}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            count = min(max(int(request.data.get('count') or 5), 1), 10)
+            count = min(max(int(request.data.get('count') or 5), 1), 15)
         except (TypeError, ValueError):
             count = 5
         want = _normalize_types(request.data.get('types'))
@@ -210,8 +210,8 @@ def _llm_generate(note: Note, user, count: int, want: list[str] | None,
                      f'并根据材料内容真实评估各题难度，不要全部标成同一档。')
     else:
         diff_hint = '难度以中等为主、少量简单和困难。'
-    # 难度子集下校验会丢弃标错档位的题，多要几道补足数量
-    ask_count = count + 3 if want_diff else count
+    # 难度子集 / 大题量下校验会丢弃部分题目，多要几道补足数量（15 题一次性 JSON 输出约 45s，timeout 90s 可覆盖）
+    ask_count = count + 3 if (want_diff or count >= 10) else count
     data = llm.chat_json(
         [{'role': 'system', 'content': _QUIZ_SYSTEM},
          {'role': 'user', 'content': f'课堂纪要材料：\n{_quiz_material(note)}\n\n'
@@ -269,7 +269,9 @@ def _rule_generate(note: Note, user, count: int, want_diff: list[str] | None = N
 
 
 class QuizSubmitView(APIView):
-    """POST /api/quiz/{id}/submit/ —— 提交作答，即时批改（错题自动进错题本）"""
+    """POST /api/quiz/{id}/submit/ —— 提交作答，即时批改。
+    错题本为用户手动管理（2026-12-21 口径）：答错不再自动入本、答对不再自动移出，
+    加入 / 移出分别走 /quiz/wrong/add/ 与 /quiz/wrong/{id}/。"""
 
     permission_classes = [IsAuthenticated]
 
@@ -278,15 +280,25 @@ class QuizSubmitView(APIView):
         ser = SubmitSerializer(data=request.data)
         ser.is_valid(raise_exception=True)
         my_answer = ser.validated_data['answer']
-
         correct = _is_correct(quiz, my_answer)
-        if correct:
-            WrongRecord.objects.filter(user=request.user, quiz=quiz).delete()
-        else:
-            WrongRecord.objects.update_or_create(
-                user=request.user, quiz=quiz, defaults={'my_answer': my_answer},
-            )
         return Response({'correct': correct, 'my_answer': my_answer, **QuizDetailSerializer(quiz).data})
+
+
+class WrongAddView(APIView):
+    """POST /api/quiz/wrong/add/ —— 手动加入错题本（body: {quiz_id, my_answer?}）
+    用户自己决定哪些题进错题本：答错不自动入本，答对也不自动移出。"""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        quiz = get_object_or_404(QuizItem, pk=request.data.get('quiz_id'))
+        if quiz.uploader_id != request.user.pk:
+            return Response({'detail': '题目不存在或无权访问'}, status=status.HTTP_404_NOT_FOUND)
+        rec, _ = WrongRecord.objects.update_or_create(
+            user=request.user, quiz=quiz,
+            defaults={'my_answer': str(request.data.get('my_answer') or '')},
+        )
+        return Response(WrongRecordSerializer(rec).data, status=status.HTTP_201_CREATED)
 
 
 class WrongListView(ListAPIView):
